@@ -1,108 +1,97 @@
-#!/usr/bin/env python
+#!/usr/bin/env python3
 
-from __future__ import absolute_import, division, print_function, unicode_literals
+import sys
+from argparse import ArgumentParser
 
-import numpy as np
-import posixpath, glob, sys
-
-from astropy.io import fits
-
-from resolve import resolve
+from stdpipe.resolve import resolve
 from favor2 import Favor2
 
 if __name__ == '__main__':
-    from optparse import OptionParser
+    parser = ArgumentParser(description='Search images in the database')
 
-    parser = OptionParser(usage="usage: %prog [options] arg")
     # 'Object in the field' search
-    parser.add_option('-o', '--object', help='Object name, to be visible on all frames', action='store', dest='object', type='str', default=None)
+    parser.add_argument('-o', '--object', help='Object name, to be visible on all frames')
 
     # 'Frame center in the cone' search
-    parser.add_option('--ra', help='Center RA', action='store', dest='ra', type='float', default=None)
-    parser.add_option('--dec', help='Center Dec', action='store', dest='dec', type='float', default=None)
-    parser.add_option('--sr', help='Search radius', action='store', dest='sr', type='float', default=None)
+    parser.add_argument('--ra', type=float, help='Center RA')
+    parser.add_argument('--dec', type=float, help='Center Dec')
+    parser.add_argument('--sr', type=float, help='Search radius, degrees')
 
     # Refinement
-    parser.add_option('-c', '--channel', help='Channel', action='store', dest='channel', type='int', default=None)
-    parser.add_option('-s', '--shutter', help='Shutter (0=Rolling, 1=Global)', action='store', dest='shutter', type='int', default=None)
-    parser.add_option('-t', '--type', help='Image type', action='store', dest='type', type='str', default=None)
-    parser.add_option('-f', '--filter', help='Filter', action='store', dest='filter', type='str', default=None)
+    parser.add_argument('-c', '--channel', type=int, help='Channel')
+    parser.add_argument('-s', '--shutter', type=int, help='Shutter (0=Rolling, 1=Global)')
+    parser.add_argument('-t', '--type', help='Image type')
+    parser.add_argument('-f', '--filter', help='Filter')
 
-    parser.add_option('-n', '--night', help='Night of observations', action='store', dest='night', type='str', default=None)
-    parser.add_option('--night1', help='First night of observations', action='store', dest='night1', type='str', default=None)
-    parser.add_option('--night2', help='Last night of observations', action='store', dest='night2', type='str', default=None)
+    parser.add_argument('-n', '--night', help='Night of observations')
+    parser.add_argument('--night1', help='First night of observations')
+    parser.add_argument('--night2', help='Last night of observations')
 
-    parser.add_option('--latest', help='Show latest images first', action='store_true', dest='latest', default=False)
+    parser.add_argument('--latest', action='store_true', help='Show latest images first')
+    parser.add_argument('--limit', type=int, help='Maximum number of results to return')
 
     # Connection
-    parser.add_option('-d', '--db', help='Database name', action='store', dest='db', type='str', default='favor2')
-    parser.add_option('-H', '--host', help='Database host', action='store', dest='dbhost', type='str', default=None)
+    parser.add_argument('-d', '--db', default='favor2', help='Database name')
+    parser.add_argument('-H', '--host', dest='dbhost', help='Database host')
 
-    (options,args) = parser.parse_args()
+    args = parser.parse_args()
 
-    wheres,wargs = [],[]
+    wheres, wargs = [], []
 
-    if options.object:
-        target_name,target_ra,target_dec = resolve(options.object)
-
-        if target_name:
-            print('Object resolved to:', target_name, 'at', target_ra, target_dec, file=sys.stderr)
-            wheres += ['q3c_radial_query(ra, dec, %s, %s, radius)']
-            wargs += [target_ra, target_dec]
-            wheres += ['q3c_poly_query(%s, %s, footprint10)']
-            wargs += [target_ra, target_dec]
+    if args.object:
+        target = resolve(args.object)
+        if target is not None:
+            print('Object resolved to:', args.object, 'at', target.ra.deg, target.dec.deg, file=sys.stderr)
+            wheres += ['q3c_radial_query(ra, dec, %s, %s, radius)', 'q3c_poly_query(%s, %s, footprint10)']
+            wargs += [target.ra.deg, target.dec.deg, target.ra.deg, target.dec.deg]
         else:
-            print('Can\'t resolve:', object, file=sys.stderr)
+            print("Can't resolve:", args.object, file=sys.stderr)
             sys.exit(1)
 
-    elif options.ra is not None and options.dec is not None and options.sr is not None:
-        print('Searching for images with centers within', options.sr, 'deg around ', options.ra, options.dec, file=sys.stderr)
+    elif args.ra is not None and args.dec is not None and args.sr is not None:
+        print('Searching for images with centers within', args.sr, 'deg around', args.ra, args.dec, file=sys.stderr)
         wheres += ['q3c_radial_query(ra, dec, %s, %s, %s)']
-        wargs += [options.ra, options.dec, options.sr]
+        wargs += [args.ra, args.dec, args.sr]
 
-    if options.channel is not None:
-        print('Searching for images from channel', options.channel, file=sys.stderr)
+    if args.channel is not None:
         wheres += ['channel=%s']
-        wargs += [options.channel]
+        wargs += [args.channel]
 
-    if options.shutter is not None:
-        print('Searching for images with shutter', options.shutter, file=sys.stderr)
+    if args.shutter is not None:
         wheres += ['shutter=%s']
-        wargs += [options.shutter]
+        wargs += [args.shutter]
 
-    if options.type is not None:
-        print('Searching for images with type', options.type, file=sys.stderr)
+    if args.type is not None:
         wheres += ['type=%s']
-        wargs += [options.type]
+        wargs += [args.type]
 
-    if options.filter is not None:
-        print('Searching for images with filter', options.filter, file=sys.stderr)
+    if args.filter is not None:
         wheres += ['filter=%s']
-        wargs += [options.filter]
+        wargs += [args.filter]
 
-    if options.night is not None:
-        print('Searching for images from night', options.night, file=sys.stderr)
+    if args.night is not None:
         wheres += ['night=%s']
-        wargs += [options.night]
+        wargs += [args.night]
 
-    if options.night1 is not None:
-        print('Searching for images night >=', options.night1, file=sys.stderr)
+    if args.night1 is not None:
         wheres += ['night>=%s']
-        wargs += [options.night1]
+        wargs += [args.night1]
 
-    if options.night2 is not None:
-        print('Searching for images night <=', options.night2, file=sys.stderr)
+    if args.night2 is not None:
         wheres += ['night<=%s']
-        wargs += [options.night2]
+        wargs += [args.night2]
 
-    favor2 = Favor2(dbname=options.db, dbhost=options.dbhost)
+    favor2 = Favor2(dbname=args.db, dbhost=args.dbhost)
 
-    if not favor2:
-        print('Can\'t connect to the database', file=sys.stderr)
-        sys.exit(1)
+    where_clause = ('WHERE ' + ' AND '.join(wheres)) if wheres else ''
+    order = 'DESC' if args.latest else 'ASC'
+    limit_clause = f'LIMIT {args.limit}' if args.limit else ''
+    res = favor2.query(f'SELECT filename FROM images {where_clause} ORDER BY time {order} {limit_clause}', wargs)
 
-    res = favor2.query('SELECT filename FROM images WHERE ' + ' AND '.join(wheres) + ' ORDER BY time ' + ('DESC' if options.latest else 'ASC'), wargs)
+    if res is None:
+        print('0 images found', file=sys.stderr)
+        sys.exit(0)
+
     print(len(res), 'images found', file=sys.stderr)
-
     for r in res:
-        print(r['filename'])
+        print(r['filename'].decode() if isinstance(r['filename'], bytes) else r['filename'])

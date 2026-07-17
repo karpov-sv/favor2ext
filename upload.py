@@ -1,24 +1,23 @@
-#!/usr/bin/env python
-
-from __future__ import absolute_import, division, print_function, unicode_literals
+#!/usr/bin/env python3
 
 import numpy as np
-import posixpath, glob, sys
+import os, glob, sys, traceback
+from argparse import ArgumentParser
+from multiprocessing import Pool
+from functools import partial
 
 from astropy.wcs import WCS
 from astropy.io import fits
+from stdpipe.astrometry import spherical_distance
 
 import warnings
 from astropy.wcs import FITSFixedWarning
 warnings.simplefilter('ignore', FITSFixedWarning)
 
-from esutil import coords
-
-# from calibrate import crop_overscans
-
 from favor2 import Favor2, get_night, parse_time
 
-def process_file(filename, night=None, favor2=None, verbose=False):
+
+def process_file(filename, night=None, favor2=None, replace=False, verbose=False):
     if favor2 is None:
         favor2 = Favor2()
 
@@ -35,22 +34,17 @@ def process_file(filename, night=None, favor2=None, verbose=False):
     if header['TYPE'] in ['bgflat', 'superflat', 'flat']:
         return None
 
-    image = fits.getdata(filename, -1).astype(np.double)
+    image = fits.getdata(filename, -1).astype(np.float64)
+    width, height = header['NAXIS1'], header['NAXIS2']
 
-    # Frame dimensions
-    width,height = header['NAXIS1'],header['NAXIS2']
-
-    # image,header = crop_overscans(image, header, subtract=False)
     if header['TYPE'] not in ['flat', 'masterflat', 'dark', 'masterdark']:
         image -= header.get('BASELINE', 100.0)
 
-    # Clean up the header a bit
-    header.remove('HISTORY', remove_all=True, ignore_missing=True)
-    header.remove('COMMENT', remove_all=True, ignore_missing=True)
-    header.remove('', remove_all=True, ignore_missing=True)
-    for _ in header.keys():
-        if _ and _[0] == '_':
-            header.remove(_, remove_all=True, ignore_missing=True)
+    # Clean up the header
+    for key in ['HISTORY', 'COMMENT', '']:
+        header.remove(key, remove_all=True, ignore_missing=True)
+    for key in [k for k in header.keys() if k and k[0] == '_']:
+        header.remove(key, remove_all=True, ignore_missing=True)
 
     type = header.get('TYPE', 'unknown')
     filter = header.get('FILTER', 'unknown')
@@ -65,139 +59,124 @@ def process_file(filename, night=None, favor2=None, verbose=False):
             print('No WCS information in', filename)
             return None
 
-        ra,dec = wcs.all_pix2world([0, image.shape[1], 0.5*image.shape[1]], [0, image.shape[0], 0.5*image.shape[0]], 0)
-        ra1,dec1 = wcs.all_pix2world([image.shape[1], 0], [0, image.shape[0]], 0)
-        radius = 0.5*coords.sphdist(ra[0], dec[0], ra[1], dec[1])[0]
-        radius1 = 0.5*coords.sphdist(ra1[0], dec1[0], ra1[1], dec1[1])[0]
+        h, w = image.shape
+        ra,  dec  = wcs.all_pix2world([0, w, 0.5*w], [0, h, 0.5*h], 0)
+        ra1, dec1 = wcs.all_pix2world([w, 0],         [0, h],        0)
 
-        # Sanity checking with some hard-coded values
-        if radius < 7.25 or radius > 7.45 or np.abs(1.0 - radius/radius1) > 0.1:
+        radius  = 0.5 * spherical_distance(ra[0],  dec[0],  ra[1],  dec[1])
+        radius1 = 0.5 * spherical_distance(ra1[0], dec1[0], ra1[1], dec1[1])
+
+        if radius < 7.25 or radius > 7.45 or abs(1.0 - radius / radius1) > 0.1:
             print('Broken WCS information in', filename)
             return None
 
-        ra0,dec0 = ra[2],dec[2]
+        ra0, dec0 = ra[2], dec[2]
 
-        # Frame footprint
-        ra,dec = wcs.all_pix2world([0, 0, image.shape[1], image.shape[1]], [0, image.shape[0], image.shape[0], 0], 0)
-        footprint = "(" + ",".join(["(%g,%g)" % (_,__) for _,__ in zip(ra, dec)]) + ")"
+        corners_ra,  corners_dec  = wcs.all_pix2world([0, 0, w, w], [0, h, h, 0], 0)
+        corners_ra1, corners_dec1 = wcs.all_pix2world([10, 10, w-10, w-10], [10, h-10, h-10, 10], 0)
 
-        # Frame footprint at +10 pixels from the edge
-        ra,dec = wcs.all_pix2world([10, 10, image.shape[1]-10, image.shape[1]-10], [10, image.shape[0]-10, image.shape[0]-10, 10], 0)
-        footprint10 = "(" + ",".join(["(%g,%g)" % (_,__) for _,__ in zip(ra, dec)]) + ")"
+        def make_polygon(ras, decs):
+            return '(' + ','.join(f'({r},{d})' for r, d in zip(ras, decs)) + ')'
 
+        footprint   = make_polygon(corners_ra,  corners_dec)
+        footprint10 = make_polygon(corners_ra1, corners_dec1)
     else:
-        # Should we really discard WCS for non-object frames?
-        ra0,dec0,radius = None,None,None
-        footprint,footprint10 = None,None
+        ra0, dec0, radius = None, None, None
+        footprint, footprint10 = None, None
 
-    time = parse_time(header['TIME'])
-
+    time     = parse_time(header['TIME'])
     exposure = header.get('EXPOSURE')
-    shutter = header.get('SHUTTER')
-    channel = header.get('CHANNEL ID')
-    pos0 = header.get('MIRROR_POS0')
-    pos1 = header.get('MIRROR_POS1')
-
-    mean = np.mean(image)
-
+    shutter  = header.get('SHUTTER')
+    channel  = header.get('CHANNEL ID')
+    pos0     = header.get('MIRROR_POS0')
+    pos1     = header.get('MIRROR_POS1')
+    mean     = float(np.mean(image))
     keywords = dict(header)
 
-    favor2.query('INSERT INTO images (filename,night,time,channel,type,filter,exposure,shutter,pos0,pos1,ra,dec,radius,width,height,mean,footprint,footprint10,keywords) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (filename) DO NOTHING', (filename,night,time,channel,type,filter,exposure,shutter,pos0,pos1,ra0,dec0,radius,width,height,mean,footprint,footprint10,keywords))
+    if replace:
+        favor2.query('DELETE FROM images WHERE filename=%s', (filename,))
 
-    return {'filename':filename, 'night':night, 'time':time, 'channel':channel, 'type':type, 'filter':filter, 'shutter':shutter, 'ra0':ra0, 'dec0':dec0, 'radius':radius, 'exposure':exposure, 'width':width, 'height':height, 'mean':mean, 'keywords':keywords}
+    favor2.query(
+        'INSERT INTO images (filename,night,time,channel,type,filter,exposure,shutter,pos0,pos1,ra,dec,radius,width,height,mean,footprint,footprint10,keywords)'
+        ' VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)'
+        ' ON CONFLICT (filename) DO NOTHING',
+        (filename, night, time, channel, type, filter, exposure, shutter, pos0, pos1,
+         ra0, dec0, radius, width, height, mean, footprint, footprint10, keywords)
+    )
 
-def process_dir(dir, dbname='favor2', dbhost=None):
+    return {'filename': filename, 'night': night, 'time': time, 'channel': channel,
+            'type': type, 'filter': filter, 'shutter': shutter,
+            'ra0': ra0, 'dec0': dec0, 'radius': radius,
+            'exposure': exposure, 'width': width, 'height': height,
+            'mean': mean, 'keywords': keywords}
+
+
+def process_dir(dir, dbname='favor2', dbhost=None, replace=False):
     favor2 = Favor2(dbname=dbname, dbhost=dbhost)
     favor2.conn.autocommit = False
 
-    # Night
-    night = posixpath.split(dir)[-1]
-
+    night = os.path.basename(dir)
     print(night, '/', dir)
-    files = glob.glob('%s/20*.fits' % dir)
-    files.sort()
 
-    res = favor2.query('SELECT filename FROM images WHERE night=%s', (night,), simplify=False)
-    filenames = [_['filename'] for _ in res]
+    files = sorted(glob.glob(os.path.join(dir, '20*.fits')))
 
-    j = 0
+    res = favor2.query('SELECT filename FROM images WHERE night=%s', (night,), table=False, simplify=False)
+    existing = {row['filename'] for row in res} if res else set()
 
-    for j,filename in enumerate(files):
-        if filename in filenames:
+    for j, filename in enumerate(files):
+        if filename in existing:
             continue
         try:
-            result = process_file(filename, night=night, favor2=favor2, verbose=True)
-
-            sys.stdout.write('\r  %d / %d - %s' % (j, len(files), filename))
+            process_file(filename, night=night, favor2=favor2, replace=replace, verbose=True)
+            sys.stdout.write(f'\r  {j} / {len(files)} - {filename}')
             sys.stdout.flush()
-
         except KeyboardInterrupt:
             raise
-
         except:
-            import traceback
-            print("Exception while processing", filename)
+            print(f'\nException while processing {filename}')
             traceback.print_exc()
-            pass
 
-        #break
+        # Commit periodically so that large directories stay resumable and do not
+        # hold a single long-lived transaction
+        if j and j % 50 == 0:
+            favor2.conn.commit()
 
     favor2.conn.commit()
+    if files:
+        print()
 
-    if j:
-        print
 
 if __name__ == '__main__':
-    from optparse import OptionParser
+    parser = ArgumentParser(description='Register FITS images into the database')
+    parser.add_argument('paths', nargs='*', help='Files or directories to process')
+    parser.add_argument('-n', '--nthreads', type=int, default=1, help='Number of threads')
+    parser.add_argument('-H', '--host', dest='dbhost', help='Database host')
+    parser.add_argument('-d', '--db', default='favor2', help='Database name')
+    parser.add_argument('-f', '--files', dest='process_files', action='store_true',
+                        help='Process files instead of directories')
+    parser.add_argument('-r', '--replace', action='store_true',
+                        help='Replace already existing records in database')
 
-    parser = OptionParser(usage="usage: %prog [options] arg")
-    parser.add_option('-n', '--nthreads', help='Number of threads to use', action='store', dest='nthreads', type='int', default=1)
-    parser.add_option('-H', '--host', help='Database host', action='store', dest='dbhost', type='str', default=None)
-    parser.add_option('-d', '--db', help='Database name', action='store', dest='db', type='str', default='favor2')
-    parser.add_option('-f', '--files', help='Process files instead of directories', action='store_true', dest='process_files', default=False)
-    parser.add_option('-r', '--replace', help='Replace already existing records in database', action='store_true', dest='replace', default=False)
+    args = parser.parse_args()
 
-    (options,args) = parser.parse_args()
+    paths = args.paths or sorted(glob.glob('AVG/*'))
 
-    dirs = args
-
-    if not dirs:
-        dirs = glob.glob('AVG/*')
-
-    dirs.sort(reverse=False)
-
-    print(len(dirs), "dirs")
-
-    if options.process_files:
-        # Process single files
-        favor2 = Favor2(dbname=options.db, dbhost=options.dbhost)
-        for i,filename in enumerate(args):
+    if args.process_files:
+        favor2 = Favor2(dbname=args.db, dbhost=args.dbhost)
+        for i, filename in enumerate(paths):
             try:
-                print(i, '/', len(args), filename)
-                if options.replace:
-                    favor2.query('DELETE FROM images WHERE filename=%s', (filename,))
-                process_file(filename, favor2=favor2, verbose=True)
+                print(i, '/', len(paths), filename)
+                process_file(filename, favor2=favor2, replace=args.replace, verbose=True)
             except KeyboardInterrupt:
                 raise
             except:
-                import traceback
-                print("Exception while processing", filename)
+                print('Exception while processing', filename)
                 traceback.print_exc()
-
     else:
-        # Process directories
-        if options.nthreads > 1:
-            import multiprocessing
-            from functools import partial
-
-            pool = multiprocessing.Pool(options.nthreads)
-            # Make wrapper function to pass our arguments inside worker processes
-            fn = partial(process_dir, dbname=options.db, dbhost=options.dbhost)
-            pool.map(fn, dirs, 1)
-
-            pool.close()
-            pool.join()
-
+        fn = partial(process_dir, dbname=args.db, dbhost=args.dbhost, replace=args.replace)
+        if args.nthreads > 1:
+            with Pool(args.nthreads) as pool:
+                pool.map(fn, paths, 1)
         else:
-            for dirname in dirs:
-                process_dir(dirname, dbname=options.db, dbhost=options.dbhost)
+            for dirname in paths:
+                fn(dirname)

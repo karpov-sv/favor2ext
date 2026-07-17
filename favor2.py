@@ -1,96 +1,92 @@
-from __future__ import absolute_import, division, print_function, unicode_literals
-
 import numpy as np
 
 from astropy.io import fits
 from astropy.wcs import WCS
+from astropy.table import Table
+from astropy.coordinates import EarthLocation
+import astropy.units as u
 
-import tempfile, datetime, posixpath, shutil, re, os
+import tempfile, datetime, posixpath, re
 
-import ephem
-import socket
-import re
+from stdpipe.db import DB
+from decouple import config
 
-from db import DB
 
 def get_time_from_string(filename):
-    m = re.match("^(\d\d)\.(\d\d)\.(\d\d\d\d) (\d\d):(\d\d):(\d\d).(\d\d\d)", filename)
+    m = re.match(r"^(\d\d)\.(\d\d)\.(\d\d\d\d) (\d\d):(\d\d):(\d\d).(\d\d\d)", filename)
     if m:
-        t = [int(m.group(i)) for i in range(1,8)]
-        return datetime.datetime(t[2], t[1], t[0], t[3], t[4], t[5], t[6]*1000)
-    else:
-        return None
+        t = [int(m.group(i)) for i in range(1, 8)]
+        return datetime.datetime(t[2], t[1], t[0], t[3], t[4], t[5], t[6] * 1000)
+    return None
+
 
 def get_time_from_filename(filename):
     filename = posixpath.split(filename)[-1]
-    m = re.match("^(\d\d\d\d)(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)(\d\d\d)", filename)
+    m = re.match(r"^(\d\d\d\d)(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)(\d\d\d)", filename)
     if m:
-        t = [int(m.group(i)) for i in range(1,8)]
-        return datetime.datetime(t[0], t[1], t[2], t[3], t[4], t[5], t[6]*1000)
-    else:
-        return None
+        t = [int(m.group(i)) for i in range(1, 8)]
+        return datetime.datetime(t[0], t[1], t[2], t[3], t[4], t[5], t[6] * 1000)
+    return None
 
-def split_path(filename):
-    paths = []
-
-    while posixpath.basename(filename):
-        paths.append(posixpath.basename(filename))
-        filename = posixpath.dirname(filename)
-
-    paths.reverse()
-
-    return paths
-
-def fix_remote_path(filename, channel_id=0):
-    return filename
 
 def get_time_from_night(night, end=False):
-    if end:
-        delta = datetime.timedelta(days=1)
-    else:
-        delta = datetime.timedelta(days=0)
-
-    for tmpl in ["^(\d\d\d\d)_(\d\d)_(\d\d)", "^(\d\d\d\d)(\d\d)(\d\d)", "^(\d\d\d\d)-(\d\d)-(\d\d)"]:
+    delta = datetime.timedelta(days=1 if end else 0)
+    for tmpl in [r"^(\d\d\d\d)_(\d\d)_(\d\d)", r"^(\d\d\d\d)(\d\d)(\d\d)", r"^(\d\d\d\d)-(\d\d)-(\d\d)"]:
         m = re.match(tmpl, night)
         if m:
-            t = [int(m.group(i)) for i in range(1,4)]
+            t = [int(m.group(i)) for i in range(1, 4)]
             return datetime.datetime(t[0], t[1], t[2]) + delta
+
 
 def parse_time(string):
     return datetime.datetime.strptime(string, '%d.%m.%Y %H:%M:%S.%f')
+
 
 def get_night(t):
     et = t - datetime.timedelta(hours=12)
     return "%04d_%02d_%02d" % (et.year, et.month, et.day)
 
+
+def fix_remote_path(filename, channel_id=0):
+    return filename
+
+
+def split_path(filename):
+    paths = []
+    while posixpath.basename(filename):
+        paths.append(posixpath.basename(filename))
+        filename = posixpath.dirname(filename)
+    paths.reverse()
+    return paths
+
+
 class Favor2(DB):
-    def __init__(self, base='.', readonly=False, latitude=43.649861, longitude=41.4314722, elevation=2030, **kwargs):
-        DB.__init__(self, **kwargs)
+    def __init__(self, base='.', latitude=43.649861, longitude=41.4314722, elevation=2030, dbhost=None, dbname=None, **kwargs):
+        DB.__init__(self,
+                    dbhost=dbhost or config('FAVOR2_DBHOST'),
+                    dbname=dbname or config('FAVOR2_DBNAME', default='favor2'),
+                    **kwargs)
 
         self.base = base
-
-        self.obs = ephem.Observer()
-        self.obs.lat = np.deg2rad(latitude)
-        self.obs.lon = np.deg2rad(longitude)
-        self.obs.elevation = elevation
-
-        self.moon = ephem.Moon()
-        self.sun = ephem.Sun()
+        self.location = EarthLocation(lat=latitude * u.deg, lon=longitude * u.deg, height=elevation * u.m)
 
     def tempdir(self, prefix='favor2'):
         return tempfile.mkdtemp(prefix=prefix)
 
-    def find_image(self, type='survey', time=None, channel=None, shutter=None, filter=None, pos0=None, pos1=None, header=None, before=True, debug=False):
+    def get_night(self, t):
+        return get_night(t)
+
+    def find_image(self, type='survey', time=None, channel=None, shutter=None, filter=None,
+                   pos0=None, pos1=None, header=None, before=True, ignore_pos=False, verbose=False):
         if channel is None and header is not None:
             channel = header.get('CHANNEL ID', 0)
 
         if shutter is None and header is not None:
             shutter = header.get('SHUTTER', 0)
 
-        if type in ['masterflat']:
+        if type in ['masterflat'] and not ignore_pos:
             if pos0 is None and header is not None:
                 pos0 = header.get('MIRROR_POS0', 0)
-
             if pos1 is None and header is not None:
                 pos1 = header.get('MIRROR_POS1', 0)
 
@@ -101,31 +97,26 @@ class Favor2(DB):
         if time is None and header is not None:
             time = header['TIME']
 
-        if isinstance(time, basestring) or isinstance(time, str):
+        if isinstance(time, str):
             time = parse_time(time)
 
-        conditions,args = [],[]
+        conditions, args = [], []
 
         if type is not None:
             conditions.append('type=%s')
             args.append(type)
-
         if channel is not None:
             conditions.append('channel=%s')
             args.append(channel)
-
         if shutter is not None:
             conditions.append('shutter=%s')
             args.append(shutter)
-
         if filter is not None:
             conditions.append('filter=%s')
             args.append(filter)
-
         if pos0 is not None:
             conditions.append('pos0=%s')
             args.append(pos0)
-
         if pos1 is not None:
             conditions.append('pos1=%s')
             args.append(pos1)
@@ -133,91 +124,150 @@ class Favor2(DB):
         res = None
 
         if before:
-            res = self.query('SELECT filename FROM IMAGES WHERE ' + ' AND '.join(conditions + ['time <= %s']) + ' ORDER BY time DESC LIMIT 1;', args + [time], debug=debug)
+            res = self.query(
+                'SELECT filename FROM images WHERE ' + ' AND '.join(conditions + ['time <= %s']) + ' ORDER BY time DESC LIMIT 1;',
+                args + [time], table=False, verbose=verbose)
 
-        if not res or not before:
-            res = self.query('SELECT filename FROM IMAGES WHERE ' + ' AND '.join(conditions + ['time > %s']) + ' ORDER BY time DESC LIMIT 1;', args + [time], debug=debug)
+        if not res:
+            res = self.query(
+                'SELECT filename FROM images WHERE ' + ' AND '.join(conditions + ['time > %s']) + ' ORDER BY time ASC LIMIT 1;',
+                args + [time], table=False, verbose=verbose)
 
         return res
 
-    def get_night(self, t):
-        et = t - datetime.timedelta(hours=12)
-        return "%04d_%02d_%02d" % (et.year, et.month, et.day)
+    def get_stars(self, ra0=0, dec0=0, sr0=0, limit=10000, catalog='pickles', extra=[], extrafields=None, verbose=False):
+        """Query a local star catalog from the database and return an astropy Table
+        with standardised B, V, R, I magnitude columns appended."""
 
-    # Normalize image using dark and flat frames from the archive
-    def prepare_image(self, filename, outname):
-        print("Normalizing %s -> %s" % (filename, outname))
+        extra_str = ''
+        if isinstance(extra, list) and extra:
+            extra_str = ' AND ' + ' AND '.join(extra)
+        elif isinstance(extra, str) and extra:
+            extra_str = ' AND ' + extra
 
-        img = fits.open(filename)
-        time = get_time_from_string(img[-1].header['TIME'])
-        channel_id = int(img[-1].header['CHANNEL_ID']) or -1
+        substr = ''
+        if catalog == 'tycho2':
+            substr = '0.76*bt+0.24*vt as b, 1.09*vt-0.09*bt as v, 0 as r'
 
-        dark_filename = self.find_image(time, 'dark', channel_id)
-        if dark_filename:
-            print("Subtracting DARK: %s" % (dark_filename))
-            dark = fits.open(posixpath.join(self.base, dark_filename))
+        if extrafields:
+            substr = (substr + ',' if substr else '') + extrafields
 
-            if dark[-1].shape == img[-1].shape:
-                img[-1].data -= dark[-1].data
-                img[-1].header['comment'] = 'Dark frame subtracted: %s' % (dark_filename)
+        select = 'SELECT *' + (', ' + substr if substr else '') + ' FROM ' + catalog
+        query = select + ' WHERE q3c_radial_query(ra, dec, %s, %s, %s)' + extra_str + ' LIMIT %s;'
 
-                flat_filename = self.find_image(time, 'flat', channel_id)
-                if flat_filename:
-                    print("Normalizing to FLAT: %s" % (flat_filename))
-                    flat = pyfits.open(posixpath.join(self.base, flat_filename))
+        cat = self.query(query, (ra0, dec0, sr0, limit), verbose=verbose)
 
-                    if flat[-1].shape == img[-1].shape:
-                        img[-1].data *= np.mean(flat[-1].data - dark[-1].data)/(flat[-1].data - dark[-1].data)
-                        img[-1].header['comment'] = 'Flatfield corrected: %s' % (flat_filename)
+        if cat is None or len(cat) == 0:
+            return cat
 
-        img.writeto(outname, overwrite=True)
+        if catalog == 'pickles':
+            bt = cat['bt'].data.astype(float)
+            vt = cat['vt'].data.astype(float)
+            bt_vt = bt - vt
 
-    # Register the image in the database
-    def register_image(self, filename, imtype='avg', time=None, channel_id=0, filter=None, ra0=None, dec0=None):
-        print("Inserting %s (type=%s) into database" % (filename, imtype))
+            Cb = [-0.0245864, -0.06181789, -0.18266344, 0.0063554]
+            Cv = [-0.02894483, 0.05962909, -0.22627449, 0.10120628]
+            Cr = [0.01460373, -0.70958196, 0.10229897, 0.02253856]
 
-        img = fits.open(filename)
-        h = img[-1].header
+            B = bt + np.polyval(Cb[::-1], bt_vt)
+            V = vt + np.polyval(Cv[::-1], bt_vt)
+            R = vt + np.polyval(Cr[::-1], bt_vt)
+            I = vt - 0.090 * bt_vt - 1.6069 * (cat['j'].data - cat['k'].data) + 0.0503
+            err = np.hypot(cat['ebt'].data, cat['evt'].data)
 
-        if not time:
-            time = get_time_from_string(h['TIME'])
-        elif type(time) == str:
-            time = get_time_from_string(time)
+            cat['B'] = B
+            cat['V'] = V
+            cat['R'] = R
+            cat['I'] = I
+            cat['Berr'] = err
+            cat['Verr'] = err
+            cat['Rerr'] = err
+            cat['Ierr'] = err
 
-        if not channel_id:
-            channel_id = h['CHANNEL ID']
+        elif catalog == 'apass':
+            g = cat['g'].data + 0.060 * (cat['g'].data - cat['r'].data - 0.53)
+            r = cat['r'].data + 0.035 * (cat['r'].data - cat['i'].data - 0.21)
+            i = cat['i'].data + 0.041 * (cat['r'].data - cat['i'].data - 0.21)
 
-        if not filter:
-            filter = h['FILTER']
+            cat['B'] = cat['b'].data
+            cat['V'] = cat['v'].data
+            cat['R'] = cat['r'].data - 0.257 * (r - i) - 0.152
+            cat['I'] = cat['v'].data - 0.671 * (g - i) - 0.359
+            cat['Berr'] = cat['berr'].data
+            cat['Verr'] = cat['verr'].data
+            cat['Rerr'] = cat['rerr'].data
+            cat['Ierr'] = cat['ierr'].data
 
-        night = self.get_night(time)
-        width = img[-1].shape[1]
-        height = img[-1].shape[0]
+        elif catalog == 'atlas':
+            g = cat['g'].data
+            r = cat['r'].data
+            i = cat['i'].data
+            gr = g - r
 
-        if not ra0 or not dec0:
-            w = WCS(header=h)
-            if w.wcs.has_cd():
-                [ra0],[dec0] = w.all_pix2world([0.5*width], [0.5*height], 0)
-            else:
-                ra0,dec0 = 0,0
+            cat['B'] = g + 0.199 + 0.540 * gr + 0.016 * gr**2
+            cat['V'] = g - 0.020 - 0.498 * gr - 0.008 * gr**2
+            cat['R'] = r - 0.163 - 0.086 * gr - 0.061 * gr**2
+            cat['I'] = i - 0.387 - 0.123 * gr - 0.034 * gr**2
+            cat['Berr'] = cat['dg'].data
+            cat['Verr'] = cat['dg'].data
+            cat['Rerr'] = cat['dr'].data
+            cat['Ierr'] = cat['di'].data
 
-        # header to dict
-        keywords = dict(h)
-        for kw in ["SIMPLE", "BITPIX", "NAXIS", "NAXIS1", "NAXIS2", "EXTEND", "COMMENT", "BZERO", "BSCALE", "HISTORY"]:
-            while keywords.pop(kw, None):
-                pass
+        elif catalog == 'gaia':
+            g = cat['g'].data.astype(float)
+            bp_rp = cat['bp'].data - cat['rp'].data
 
-        # Fix the filename
-        if '/MMT/' in filename:
-            filename = filename[7:]
-        elif '/data/' in filename:
-            filename = filename[6:]
+            # Gaia DR2 magnitude correction
+            gcorr = g.copy()
+            gcorr[(g > 2) & (g < 6)] = (-0.047344 + 1.16405 * g[(g > 2) & (g < 6)]
+                                         - 0.046799 * g[(g > 2) & (g < 6)]**2
+                                         + 0.0035015 * g[(g > 2) & (g < 6)]**3)
+            gcorr[(g > 6) & (g < 16)] = g[(g > 6) & (g < 16)] - 0.0032 * (g[(g > 6) & (g < 16)] - 6)
+            gcorr[g > 16] = g[g > 16] - 0.032
+            g = gcorr
 
-        # FIXME: escape quotes!
-        keywords = ",".join(['"%s"=>"%s"'%(k,keywords[k]) for k in keywords.keys()])
-        #print(keywords)
+            Cstar = cat['bp_rp_excess'].data - np.polyval([-0.00445024, 0.0570293, -0.02810592, 1.20477819], bp_rp)
 
-        self.query('DELETE FROM images WHERE type=%s AND filename=%s', (imtype, filename))
+            pB, pCB = [-0.05927724559795761, 0.4224326324292696, 0.626219707920836, -0.011211539139725953], [876.4047401692277, 5.114021693079334, -2.7332873314449326, 0]
+            pV, pCV = [0.0017624722901609662, 0.15671377090187089, 0.03123927839356175, 0.041448557506784556], [98.03049528983964, 20.582521666713028, 0.8690079603974803, 0]
+            pR, pCR = [0.02045449129406191, 0.054005149296716175, -0.3135475489352255, 0.020545083667168156], [347.42190542330945, 39.42482430363565, 0.8626828845232541, 0]
+            pI, pCI = [0.005092289380850884, 0.07027022935721515, -0.7025553064161775, -0.02747532184796779], [79.4028706486939, 9.176899238787003, -0.7826315256072135, 0]
 
-        self.query("INSERT INTO images (filename, night, channel_id, time, type, ra0, dec0, width, height, keywords, filter) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::hstore, get_filter_id(%s))",
-                   (filename, night, channel_id, time, imtype, ra0, dec0, width, height, keywords, filter))
+            err = np.sqrt(3) * cat['dg'].data
+
+            cat['B'] = g + np.polyval(pB, bp_rp) + np.polyval(pCB, Cstar)
+            cat['V'] = g + np.polyval(pV, bp_rp) + np.polyval(pCV, Cstar)
+            cat['R'] = g + np.polyval(pR, bp_rp) + np.polyval(pCR, Cstar)
+            cat['I'] = g + np.polyval(pI, bp_rp) + np.polyval(pCI, Cstar)
+            cat['Berr'] = err
+            cat['Verr'] = err
+            cat['Rerr'] = err
+            cat['Ierr'] = err
+
+        elif catalog == 'gaiaedr3':
+            g = cat['g'].data.astype(float)
+            bp_rp = cat['bp'].data - cat['rp'].data
+            bp_rp_excess = cat['bp_rp_excess'].data
+
+            pB, pCB = [-1.10797403e-01, 5.05107200e-01, 6.08461421e-01, -2.29323596e-03], -7.10179154
+            pV, pCV = [-0.00815956, 0.18593159, 0.02125959, 0.01791784], 0.25652809
+            pR, pCR = [0.02395484, 0.05862712, -0.32681951, 0.0100306], 2.00476047
+            pI, pCI = [-5.58513407e-04, 9.78202588e-02, -7.53451026e-01, -1.12096873e-02], -1.22532996
+
+            err = np.sqrt(3) * cat['dg'].data
+
+            cat['B'] = g + np.polyval(pB, bp_rp) + pCB * bp_rp_excess
+            cat['V'] = g + np.polyval(pV, bp_rp) + pCV * bp_rp_excess
+            cat['R'] = g + np.polyval(pR, bp_rp) + pCR * bp_rp_excess
+            cat['I'] = g + np.polyval(pI, bp_rp) + pCI * bp_rp_excess
+            cat['Berr'] = err
+            cat['Verr'] = err
+            cat['Rerr'] = err
+            cat['Ierr'] = err
+
+        elif catalog == 'gaiadr3syn':
+            for _ in ['u', 'b', 'v', 'r', 'i']:
+                cat.rename_column(_, _.upper())
+                cat.rename_column(_+'err', _.upper()+'err')
+
+        return cat

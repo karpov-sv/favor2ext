@@ -1,9 +1,10 @@
-#!/usr/bin/env python
-
-from __future__ import absolute_import, division, print_function, unicode_literals
+#!/usr/bin/env python3
 
 import numpy as np
-import posixpath, glob, datetime, os, sys, shutil, random
+import os, glob, random, traceback
+from argparse import ArgumentParser
+from multiprocessing import Pool
+from functools import partial
 
 from astropy.io import fits
 
@@ -12,46 +13,70 @@ import sep
 from favor2 import Favor2, parse_time
 from calibrate import calibrate
 
+
 def process_cfg(cfg, dbname=None, dbhost=None, replace=False):
-    print("Processing channel %d / shutter %d / pos %d %d / filter %s / %s - %s: %d frames" % (cfg['channel'], cfg['shutter'], cfg['pos0'], cfg['pos1'], cfg['filter'], cfg['night1'], cfg['night2'], cfg['count']))
+    print(f"Processing channel {cfg['channel']} / shutter {cfg['shutter']} / "
+          f"pos {cfg['pos0']} {cfg['pos1']} / filter {cfg['filter']} / "
+          f"{cfg['night1']} - {cfg['night2']}: {cfg['count']} frames")
 
     favor2 = Favor2(dbname=dbname, dbhost=dbhost)
 
-    res = favor2.query('select time,night,filename from images where channel=%s and shutter=%s and pos0=%s and pos1=%s and filter=%s and (type=\'survey\' or type=\'widefield\') and night>=%s and night<=%s order by time', (cfg['channel'], cfg['shutter'], cfg['pos0'], cfg['pos1'], cfg['filter'], cfg['night1'], cfg['night2']))
+    res = favor2.query(
+        "SELECT time,night,filename FROM images"
+        " WHERE channel=%s AND shutter=%s AND pos0=%s AND pos1=%s AND filter=%s"
+        " AND (type='survey' OR type='widefield')"
+        " AND night>=%s AND night<=%s ORDER BY time",
+        (cfg['channel'], cfg['shutter'], cfg['pos0'], cfg['pos1'],
+         cfg['filter'], cfg['night1'], cfg['night2']),
+        table=False, simplify=False)
+
+    if not res:
+        print('No frames found, skipping')
+        return
 
     night0 = res[0]['night']
 
     header0 = fits.getheader(res[0]['filename'], -1)
-    header0['type'] = 'masterflat'
+    header0['TYPE']   = 'masterflat'
     header0['NFRAMES'] = cfg['count']
-    header0['NIGHT1'] = cfg['night1']
-    header0['NIGHT2'] = cfg['night2']
+    header0['NIGHT1']  = cfg['night1']
+    header0['NIGHT2']  = cfg['night2']
 
-    darkname = favor2.find_image(res[0]['time'], type='masterdark', shutter=cfg['shutter'], channel=cfg['channel'])
+    darkname = favor2.find_image(time=res[0]['time'], type='masterdark',
+                                 shutter=cfg['shutter'], channel=cfg['channel'])
+    if not darkname:
+        print('No masterdark found, skipping')
+        return
     dark = fits.getdata(darkname, -1)
 
-    basename = 'calibrations/masterflats/superflat_channel_%d_shutter_%d_pos_%d_%d_%s_%s.fits' % (cfg['channel'], cfg['shutter'], cfg['pos0'], cfg['pos1'], cfg['filter'], night0)
-    if posixpath.exists(basename) and not replace:
+    basename = (f"calibrations/masterflats/superflat_channel_{cfg['channel']}"
+                f"_shutter_{cfg['shutter']}_pos_{cfg['pos0']}_{cfg['pos1']}"
+                f"_{cfg['filter']}_{night0}.fits")
+
+    if os.path.exists(basename) and not replace:
         print('Skipping', basename)
         return
 
     random.shuffle(res)
 
     images = []
-    coadd,counts = None,0
+    coadd, counts = None, None
 
-    for i,r in enumerate(res):
-        filename = r['filename']
+    for i, r in enumerate(res):
+        try:
+            image, header = fits.getdata(r['filename'], -1), fits.getheader(r['filename'], -1)
+            image, header = calibrate(image, header, dark=dark)
+        except KeyboardInterrupt:
+            raise
+        except:
+            print('Error processing', r['filename'])
+            traceback.print_exc()
+            continue
 
-        image,header = fits.getdata(filename,-1), fits.getheader(filename, -1)
-        image,header = calibrate(image, header, dark=dark)
-
-        # Mask stars in the image
         bg = sep.Background(image)
-        mask = image > bg.back() + 2.0*bg.rms()
+        mask = image > bg.back() + 2.0 * bg.rms()
         image[mask] = np.nan
         image /= np.nanmedian(image)
-
         images.append(image)
 
         if len(images) == 5:
@@ -61,51 +86,64 @@ def process_cfg(cfg, dbname=None, dbhost=None, replace=False):
             images = []
 
             if coadd is None:
-                coadd = np.zeros_like(image)
-                counts = np.zeros_like(image, dtype=np.int)
+                coadd  = np.zeros_like(image)
+                counts = np.zeros_like(image, dtype=int)
 
-            coadd[idx] += flat[idx]
+            coadd[idx]  += flat[idx]
             counts[idx] += 1
 
             print(i, '/', len(res), basename)
 
-    # Make masterflat and interpolate the gaps
+    if coadd is None:
+        print('No usable frames, skipping')
+        return
+
+    # Build masterflat and interpolate gaps
     idx = counts > 5
-    masterflat = np.ones_like(coadd)*np.nan
-    masterflat[idx] = coadd[idx]/counts[idx]
+    masterflat = np.full_like(coadd, np.nan)
+    masterflat[idx] = coadd[idx] / counts[idx]
 
     idx |= masterflat < 0.1
-
     bg = sep.Background(masterflat, mask=~idx)
     masterflat[~idx] = bg.back()[~idx]
 
+    os.makedirs(os.path.dirname(basename), exist_ok=True)
     fits.writeto(basename, masterflat, header0, overwrite=True)
-
     print(basename)
 
+
 if __name__ == '__main__':
-    from optparse import OptionParser
+    parser = ArgumentParser(description='Create master superflats from survey frames')
+    parser.add_argument('-d', '--db', default='favor2', help='Database name')
+    parser.add_argument('-H', '--host', dest='dbhost', help='Database host')
+    parser.add_argument('-n', '--nthreads', type=int, default=0, help='Number of threads')
+    parser.add_argument('-r', '--replace', action='store_true', help='Replace existing files')
 
-    parser = OptionParser()
-    parser.add_option('-d', '--db', help='Database name', action='store', dest='db', type='str', default='favor2')
-    parser.add_option('-H', '--host', help='Database host', action='store', dest='dbhost', type='str', default=None)
-    parser.add_option('-n', '--nthreads', help='Number of threads to use', action='store', dest='nthreads', type='int', default=0)
-    # parser.add_option('-t', '--type', help='Type', action='store', dest='type', default='survey')
-    parser.add_option('-r', '--replace', help='Replace', action='store_true', dest='replace', default=False)
+    args = parser.parse_args()
 
-    (options, args) = parser.parse_args()
+    favor2 = Favor2(dbname=args.db, dbhost=args.dbhost)
 
-    favor2 = Favor2(dbname=options.db, dbhost=options.dbhost)
-    cfgs0 = favor2.query('select * from (select channel,shutter,pos0,pos1,filter,count(*) from images where (type=\'survey\' or type=\'widefield\') and filter=\'Clear\' group by channel,shutter,pos0,pos1,filter order by channel,shutter,pos0,pos1) t where count>100 order by count')
+    cfgs0 = favor2.query(
+        "SELECT * FROM ("
+        "  SELECT channel,shutter,pos0,pos1,filter,count(*) FROM images"
+        "  WHERE (type='survey' OR type='widefield') AND filter='Clear' AND night>'2021_11_20'"
+        "  GROUP BY channel,shutter,pos0,pos1,filter ORDER BY channel,shutter,pos0,pos1"
+        ") t WHERE count>100 ORDER BY count",
+        table=False, simplify=False)
 
     cfgs = []
 
     for cfg in cfgs0:
-        res0 = favor2.query('select night,count(*) from images where channel=%s and shutter=%s and pos0=%s and pos1=%s and filter=%s and (type=\'survey\' or type=\'widefield\') group by night order by night', (cfg['channel'], cfg['shutter'], cfg['pos0'], cfg['pos1'], cfg['filter']))
+        res0 = favor2.query(
+            "SELECT night,count(*) FROM images"
+            " WHERE channel=%s AND shutter=%s AND pos0=%s AND pos1=%s AND filter=%s"
+            " AND (type='survey' OR type='widefield') AND night>'2021_11_20'"
+            " GROUP BY night ORDER BY night",
+            (cfg['channel'], cfg['shutter'], cfg['pos0'], cfg['pos1'], cfg['filter']),
+            table=False, simplify=False)
 
+        night1, night2, N = None, None, 0
         is_first = True
-
-        night1,night2,N = None,None,0
 
         for r0 in res0:
             if night1 is None:
@@ -114,27 +152,20 @@ if __name__ == '__main__':
             N += r0['count']
 
             if N > 3000:
-                cfgs.append({'night1':night1, 'night2':night2, 'count':N, 'channel':cfg['channel'], 'shutter':cfg['shutter'], 'pos0':cfg['pos0'], 'pos1':cfg['pos1'], 'filter':cfg['filter']})
-                night1,night2,N = None,None,0
+                cfgs.append({**cfg, 'night1': night1, 'night2': night2, 'count': N})
+                night1, night2, N = None, None, 0
                 is_first = False
 
-        if is_first:
-            cfgs.append({'night1':night1, 'night2':night2, 'count':N, 'channel':cfg['channel'], 'shutter':cfg['shutter'], 'pos0':cfg['pos0'], 'pos1':cfg['pos1'], 'filter':cfg['filter']})
+        if is_first and night1 is not None:
+            cfgs.append({**cfg, 'night1': night1, 'night2': night2, 'count': N})
 
     print(len(cfgs), 'configurations loaded')
 
-    if options.nthreads > 1:
-        import multiprocessing
-        from functools import partial
+    fn = partial(process_cfg, dbname=args.db, dbhost=args.dbhost, replace=args.replace)
 
-        pool = multiprocessing.Pool(options.nthreads)
-        # Make wrapper function to pass our arguments inside worker processes
-        fn = partial(process_cfg, dbname=options.db, dbhost=options.dbhost, replace=options.replace)
-        pool.map(fn, cfgs, 1)
-
-        pool.close()
-        pool.join()
-
+    if args.nthreads > 1:
+        with Pool(args.nthreads) as pool:
+            pool.map(fn, cfgs, 1)
     else:
         for cfg in cfgs:
-            process_cfg(cfg, dbname=options.db, dbhost=options.dbhost, replace=options.replace)
+            fn(cfg)

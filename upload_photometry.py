@@ -1,16 +1,34 @@
-#!/usr/bin/env python
+#!/usr/bin/env python3
 
-from __future__ import absolute_import, division, print_function, unicode_literals
+import os, re, sys
 
 import numpy as np
-import posixpath, glob, sys, os
 
-import cPickle as pickle
-
-from StringIO import StringIO
+from astropy.table import Table
+from io import StringIO
 
 from favor2 import Favor2
-import survey
+
+
+# Columns of the favor2 `photometry` schema we populate via COPY
+COPY_COLUMNS = [
+    'time',
+    'channel',
+    'ra',
+    'dec',
+    'mag',
+    'magerr',
+    'x',
+    'y',
+    'fwhm',
+    'flags',
+    'color_term',
+    'color_term2',
+    'color_term3',
+    'std',
+    'nstars',
+]
+
 
 def touch(filename):
     with open(filename, 'a'):
@@ -18,22 +36,112 @@ def touch(filename):
 
     os.utime(filename, None)
 
+
+def validate_table_name(table):
+    if not re.match(r'^[A-Za-z_][A-Za-z0-9_]*$', table):
+        raise ValueError('Invalid table name: %s' % table)
+
+    return table
+
+
+def load_objects(filename):
+    if not os.path.getsize(filename):
+        # Empty file is a placeholder for an unsuccessfully processed frame
+        return None
+
+    return Table.read(filename, format='parquet')
+
+
+def get_meta(obj, name, default=None):
+    value = obj.meta.get(name, default)
+
+    if np.ma.is_masked(value):
+        return default
+
+    return value
+
+
+def color_terms(value, n=3):
+    # Expand a (possibly scalar or short) color-term polynomial into exactly n
+    # coefficients c1..cn, padding missing higher orders with None
+    if value is None:
+        return [None] * n
+
+    value = [float(_) for _ in np.atleast_1d(value)]
+
+    return (value + [None] * n)[:n]
+
+
+def copy_value(value):
+    if value is None or np.ma.is_masked(value):
+        return r'\N'
+
+    if isinstance(value, np.generic):
+        value = value.item()
+
+    return str(value)
+
+
+def append_object_rows(buf, obj, time, channel):
+    # Per-frame scalars, identical for every row
+    ct1, ct2, ct3 = color_terms(get_meta(obj, 'color_term'), 3)
+    std = get_meta(obj, 'std')
+    nstars = get_meta(obj, 'nstars')
+
+    for i in range(len(obj['ra'])):
+        values = [
+            time,
+            channel,
+            obj['ra'][i],
+            obj['dec'][i],
+            obj['mag_calib_color'][i],
+            obj['mag_calib_color_err'][i],
+            obj['x'][i],
+            obj['y'][i],
+            obj['fwhm'][i],
+            int(obj['flags'][i]),
+            ct1,
+            ct2,
+            ct3,
+            std,
+            nstars,
+        ]
+        print(*[copy_value(_) for _ in values], sep='\t', file=buf)
+
+
+def flush(cur, conn, buf, table, filenames):
+    buf.seek(0)
+    cur.copy_from(buf, table, sep='\t', null=r'\N', columns=COPY_COLUMNS, size=65535000)
+
+    print('committing...')
+    conn.commit()
+
+    for fn in filenames:
+        if not os.path.exists(fn + '.upload'):
+            touch(fn + '.upload')
+
+
 if __name__ == '__main__':
-    from optparse import OptionParser
+    from argparse import ArgumentParser
 
-    parser = OptionParser(usage="usage: %prog [options] arg")
-    parser.add_option('-d', '--db', help='Database name', action='store', dest='db', type='str', default='favor2')
-    parser.add_option('-H', '--host', help='Database host', action='store', dest='dbhost', type='str', default=None)
-    parser.add_option('-t', '--table', help='Database table', action='store', dest='table', type='str', default='photometry_staging')
-    parser.add_option('-r', '--replace', help='Replace already existing records in database', action='store_true', dest='replace', default=False)
-    parser.add_option('-i', '--ignore', help='Ignore upload status file', action='store_true', dest='ignore', default=False)
-    parser.add_option('-v', '--verbose', help='Verbose', action='store_true', dest='verbose', default=False)
+    parser = ArgumentParser(description='Upload extracted photometry parquet files into the database')
+    parser.add_argument('files', nargs='*', help='Parquet files to upload')
+    parser.add_argument('-d', '--db', default='favor2', help='Database name')
+    parser.add_argument('-H', '--host', dest='dbhost', help='Database host')
+    parser.add_argument('-t', '--table', default='photometry_staging', help='Database table')
+    parser.add_argument('-c', '--chunk', type=int, default=500, help='Commit chunk size')
+    parser.add_argument('-r', '--replace', action='store_true',
+                        help='Re-upload files even if their .upload marker exists')
+    parser.add_argument('-i', '--ignore', action='store_true', help='Ignore upload status file')
+    parser.add_argument('-v', '--verbose', action='store_true', help='Verbose')
 
-    (options,files) = parser.parse_args()
+    args = parser.parse_args()
 
-    print('Uploading to table', options.table)
+    table = validate_table_name(args.table)
 
-    favor2 = Favor2(dbname=options.db, dbhost=options.dbhost)
+    print('Uploading to table', table)
+
+    favor2 = Favor2(dbname=args.db, dbhost=args.dbhost)
     favor2.conn.autocommit = False
     cur = favor2.conn.cursor()
 
@@ -42,67 +150,52 @@ if __name__ == '__main__':
     s = StringIO()
     filenames = []
 
-    for i,filename in enumerate(files):
-        if not options.replace and not options.ignore and posixpath.exists(filename + '.upload'):
+    for i, filename in enumerate(args.files):
+        if not args.replace and not args.ignore and os.path.exists(filename + '.upload'):
             # print('Skipping', filename, 'as upload file exists')
             continue
-            # pass
 
-        obj = survey.load_objects(filename)
+        obj = load_objects(filename)
 
         if obj is None:
-            if not options.replace:
+            if not args.replace:
                 touch(filename + '.upload')
             continue
 
-        if len(files) > 1:
-            print(i, '/', len(files), filename, len(obj['ra']))
+        image_filename = get_meta(obj, 'filename')
+
+        if image_filename is None:
+            print('Skipping', filename, 'as source image filename is absent from metadata', file=sys.stderr)
+            continue
+
+        # Look up the registered image to validate it and get authoritative time/channel
+        res = favor2.query('SELECT time, channel FROM images WHERE filename=%s',
+                           (image_filename,), table=False, simplify=False)
+
+        if not res:
+            print('Skipping', filename, 'as image is absent from DB:', image_filename, file=sys.stderr)
+            continue
+
+        time, channel = res[0]['time'], res[0]['channel']
+
+        if args.verbose:
+            print(image_filename, time, channel)
+
+        if len(args.files) > 1:
+            print(i, '/', len(args.files), filename, len(obj['ra']))
             sys.stdout.flush()
 
-        if False and favor2.query('SELECT EXISTS(SELECT time FROM ' + options.table + ' WHERE time=%s AND channel=%s);', (obj['time'], obj['channel']), simplify=True):
-            if not options.replace:
-                touch(filename + '.upload')
-
-            # print('Skipping', filename, 'as already in DB')
-            continue
-
-        for i in xrange(len(obj['ra'])):
-            s.write("\t".join(str(_) for _ in (obj['time'], obj['channel'],
-                                               obj['ra'][i], obj['dec'][i],
-                                               obj['calib_mag'][i], obj['calib_magerr'][i],
-                                               obj['x'][i], obj['y'][i],
-                                               obj['fwhm'][i], int(obj['flags'][i]),
-                                               obj['color_term'][i], obj['color_term2'][i], obj['color_term3'][i],
-                                               obj['std'], obj['nstars'])) + '\n')
-
+        append_object_rows(s, obj, time, channel)
         filenames.append(filename)
 
         N += 1
 
-        if N % 100 == 0:
-            s.seek(0)
-            cur.copy_from(s, options.table, sep='\t', columns=['time', 'channel',
-                                                               'ra', 'dec', 'mag', 'magerr',
-                                                               'x', 'y', 'fwhm', 'flags',
-                                                               'color_term', 'color_term2', 'color_term3',
-                                                               'std', 'nstars'], size=65535000)
-
-            print('committing...')
-
-            favor2.conn.commit()
-
-            for fn in filenames:
-                if not posixpath.exists(fn + '.upload'):
-                    touch(fn + '.upload')
-
+        if N % args.chunk == 0:
+            flush(cur, favor2.conn, s, table, filenames)
             s = StringIO()
             filenames = []
 
-    if N > 0:
-        print('committing...')
-        favor2.conn.commit()
-        for fn in filenames:
-            if not posixpath.exists(fn + '.upload'):
-                touch(fn + '.upload')
+    if filenames:
+        flush(cur, favor2.conn, s, table, filenames)
 
-    print(N, '/', len(files), 'files uploaded')
+    print(N, '/', len(args.files), 'files uploaded')
