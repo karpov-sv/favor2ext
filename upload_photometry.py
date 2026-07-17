@@ -162,24 +162,17 @@ if __name__ == '__main__':
                 touch(filename + '.upload')
             continue
 
-        image_filename = get_meta(obj, 'filename')
+        # Time and channel come from the frame header and are stored in the parquet
+        # metadata during extraction - no need to query the database for every file
+        time = get_meta(obj, 'time')
+        channel = get_meta(obj, 'channel')
 
-        if image_filename is None:
-            print('Skipping', filename, 'as source image filename is absent from metadata', file=sys.stderr)
+        if time is None or channel is None:
+            print('Skipping', filename, 'as time/channel metadata is absent', file=sys.stderr)
             continue
-
-        # Look up the registered image to validate it and get authoritative time/channel
-        res = favor2.query('SELECT time, channel FROM images WHERE filename=%s',
-                           (image_filename,), table=False, simplify=False)
-
-        if not res:
-            print('Skipping', filename, 'as image is absent from DB:', image_filename, file=sys.stderr)
-            continue
-
-        time, channel = res[0]['time'], res[0]['channel']
 
         if args.verbose:
-            print(image_filename, time, channel)
+            print(get_meta(obj, 'filename'), time, channel)
 
         if len(args.files) > 1:
             print(i, '/', len(args.files), filename, len(obj['ra']))
