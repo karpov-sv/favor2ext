@@ -220,11 +220,17 @@ def process_file(filename, favor2=None, verbose=False, replace=False, base='phot
         save_objects(objname, None)
         return
 
-    # Forced aperture photometry at all positions, scaling the aperture with the
-    # spatial FWHM model when available (falling back to the scalar median)
-    obj = photometry.measure_objects(
-        obj, image, aper=rel_aper, bkgann=rel_bkgann, bkg_order=1,
+    # Forced photometry at all positions using grouped optimal extraction, which
+    # simultaneously solves overlapping sources and thus removes the flux
+    # contamination that plain aperture photometry suffers from in the strongly
+    # blended, undersampled MMT frames. The aperture/PSF width is scaled with the
+    # spatial FWHM model when available (falling back to the scalar median).
+    # measure_objects_sep uses SEP's native (C) grouped optimal extraction, which
+    # is ~2x faster than the photutils path; positions are kept fixed.
+    obj = photometry.measure_objects_sep(
+        obj, image, aper=rel_aper, bkgann=rel_bkgann,
         fwhm=fwhm_model if fwhm_model is not None else fwhm,
+        optimal=True, group_sources=True, fit_positions=False,
         mask=mask_full, gain=gain, bg_size=bg_size,
         centroid_iter=0, keep_negative=False, sn=sn,
         verbose=verbose,

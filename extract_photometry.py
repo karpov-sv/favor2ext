@@ -156,7 +156,8 @@ def process_file(filename, favor2=None, verbose=False, replace=False, base='phot
 
     log(f"{len(cat)} catalogue stars, pixel scale {3600 * pixscale:.2f} arcsec/pix")
 
-    # Object detection and aperture photometry
+    # Object detection and grouped optimal-extraction photometry, which reduces
+    # blending contamination in the crowded, undersampled MMT frames
     obj = photometry.get_objects_sep(
         image, mask=mask_full,
         mask_detect=mask,  # Lighter mask for detection
@@ -164,7 +165,7 @@ def process_file(filename, favor2=None, verbose=False, replace=False, base='phot
         aper=rel_aper, bkgann=rel_bkgann,
         gain=gain,
         fwhm=True, fwhm_spatial_order=fwhm_spatial_order,
-        optimal=False, centroid=False, group_sources=True,
+        optimal=True, centroid=False, group_sources=True,
         verbose=verbose,
     )
 
