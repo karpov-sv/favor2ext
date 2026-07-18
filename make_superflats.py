@@ -8,7 +8,7 @@ from functools import partial
 
 from astropy.io import fits
 
-import sep
+import sep_x as sep
 
 from favor2 import Favor2, parse_time
 from calibrate import calibrate

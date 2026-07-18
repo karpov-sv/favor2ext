@@ -367,7 +367,7 @@ def image_analysis(request, id=0, mode='fwhm'):
 
     if mode == 'bg':
         # Extract the background
-        import sep
+        import sep_x as sep
         bg = sep.Background(data.astype(np.double))
 
         ax = fig.add_subplot(111)
