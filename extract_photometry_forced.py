@@ -51,7 +51,11 @@ def save_objects(filename, obj):
 def process_file(filename, favor2=None, verbose=False, replace=False, base='photometry_forced', dbname=None, dbhost=None):
     # Base settings
     rel_aper = 1.5      # Forced aperture radius, in units of FWHM
-    rel_bkgann = [5, 7]  # Local background annulus, in units of FWHM
+    # No local background annulus - the global background mesh (bg_size below)
+    # handles it. The annulus used to dominate the runtime (its [5, 7] FWHM radii
+    # are ~14-20 pixels against a ~4 pixel aperture) and in crowded fields it is
+    # itself contaminated by neighbouring stars.
+    rel_bkgann = None
     bg_size = 128       # Background mesh size, in pixels
     minarea = 3
     edge = 10           # Ignore catalogue positions this close to the frame edge
@@ -111,12 +115,15 @@ def process_file(filename, favor2=None, verbose=False, replace=False, base='phot
     flat = fits.getdata(flatname) if flatname else None
 
     if dark is None or flat is None:
-        log(f"No dark or flat for {filename}")
+        if dark is None:
+            log(f"No dark for {filename}")
+        else:
+            log(f"No flat for {filename}")
         save_objects(objname, None)
         return
 
     # Non-linearity correction, bias and dark subtraction
-    image, header = calibrate.calibrate(image, header, dark=dark)
+    image, header = calibrate.calibrate(image, header, dark=dark, dark_key=darkname)
 
     if 'SATURATE' not in header:
         log(f"Calibration failed for {filename}")

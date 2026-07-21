@@ -84,9 +84,16 @@ class Calibrator:
 
 
 _calibrators = {}
+_calibrated_darks = {}
 
 
-def calibrate(image, header=None, channel=None, shutter=None, dark=None, calibrator=None):
+def calibrate(image, header=None, channel=None, shutter=None, dark=None, calibrator=None, dark_key=None):
+    """Calibrate an image, optionally subtracting a dark frame.
+
+    `dark_key` (typically the master dark filename) enables caching of the
+    calibrated dark, which is otherwise re-derived through the full per-pixel
+    non-linearity polynomial on every frame even though it does not change.
+    """
     if channel is None:
         channel = header['CHANNEL ID']
     if shutter is None:
@@ -113,7 +120,13 @@ def calibrate(image, header=None, channel=None, shutter=None, dark=None, calibra
             image = calibrator.calibrate(image)
 
         if dark is not None:
-            image -= calibrator.calibrate(dark)
+            if dark_key is not None:
+                cache_key = (key, dark_key)
+                if cache_key not in _calibrated_darks:
+                    _calibrated_darks[cache_key] = calibrator.calibrate(dark)
+                image -= _calibrated_darks[cache_key]
+            else:
+                image -= calibrator.calibrate(dark)
     else:
         if dark is not None:
             image -= dark

@@ -8,6 +8,7 @@ import astropy.units as u
 
 import tempfile, datetime, posixpath, re
 
+from stdpipe.astrometry import spherical_distance
 from stdpipe.db import DB
 from decouple import config
 
@@ -69,6 +70,11 @@ class Favor2(DB):
 
         self.base = base
         self.location = EarthLocation(lat=latitude * u.deg, lon=longitude * u.deg, height=elevation * u.m)
+
+        # Cache of recent get_stars() cone searches, keyed by query parameters
+        self._stars_cache = {}
+        self._stars_cache_size = 4
+        self._stars_cache_margin = 0.02  # query this much wider, so nearby pointings hit
 
     def tempdir(self, prefix='favor2'):
         return tempfile.mkdtemp(prefix=prefix)
@@ -137,7 +143,33 @@ class Favor2(DB):
 
     def get_stars(self, ra0=0, dec0=0, sr0=0, limit=10000, catalog='pickles', extra=[], extrafields=None, verbose=False):
         """Query a local star catalog from the database and return an astropy Table
-        with standardised B, V, R, I magnitude columns appended."""
+        with standardised B, V, R, I magnitude columns appended.
+
+        Results are cached, so that processing many frames of the same pointing
+        does not repeat an identical cone search. The cone is queried with a small
+        margin and the cached result is reused only when it fully contains the
+        requested cone, which is then filtered out of it - so the returned set is
+        exactly the same as an uncached query would give, and stars near a frame
+        edge can never be silently dropped."""
+
+        cache_key = (catalog, repr(extra), repr(extrafields), limit)
+
+        def within(cat, ra, dec, sr):
+            """Rows of `cat` inside the requested cone."""
+            if cat is None or not len(cat):
+                return cat
+            d = spherical_distance(np.asarray(cat['ra'], dtype=float),
+                                   np.asarray(cat['dec'], dtype=float), ra, dec)
+            return cat[d <= sr]
+
+        for c_ra, c_dec, c_sr, c_cat in self._stars_cache.get(cache_key, []):
+            # reuse only if the cached cone fully contains the requested one
+            if spherical_distance(ra0, dec0, c_ra, c_dec) + sr0 <= c_sr:
+                return within(c_cat, ra0, dec0, sr0)
+
+        # Query slightly wider than asked, so that the next frame of the same
+        # pointing is contained in this one and hits the cache
+        sr_query = sr0 * (1 + self._stars_cache_margin)
 
         extra_str = ''
         if isinstance(extra, list) and extra:
@@ -155,7 +187,7 @@ class Favor2(DB):
         select = 'SELECT *' + (', ' + substr if substr else '') + ' FROM ' + catalog
         query = select + ' WHERE q3c_radial_query(ra, dec, %s, %s, %s)' + extra_str + ' LIMIT %s;'
 
-        cat = self.query(query, (ra0, dec0, sr0, limit), verbose=verbose)
+        cat = self.query(query, (ra0, dec0, sr_query, limit), verbose=verbose)
 
         if cat is None or len(cat) == 0:
             return cat
@@ -270,4 +302,10 @@ class Favor2(DB):
                 cat.rename_column(_, _.upper())
                 cat.rename_column(_+'err', _.upper()+'err')
 
-        return cat
+        # A truncated query is not a faithful cone, so do not cache it
+        if len(cat) < limit:
+            entries = self._stars_cache.setdefault(cache_key, [])
+            entries.append((ra0, dec0, sr_query, cat))
+            del entries[:-self._stars_cache_size]
+
+        return within(cat, ra0, dec0, sr0)
