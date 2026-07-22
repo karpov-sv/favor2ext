@@ -71,9 +71,14 @@ class Favor2(DB):
         self.base = base
         self.location = EarthLocation(lat=latitude * u.deg, lon=longitude * u.deg, height=elevation * u.m)
 
-        # Cache of recent get_stars() cone searches, keyed by query parameters
+        # Cache of recent get_stars() cone searches, keyed by query parameters.
+        # Only the most recent cone per key is kept: that is all the common case
+        # needs (consecutive frames of the same pointing) and it bounds memory -
+        # each cached catalogue can be large, and there is one key per catalogue
+        # (positions and calibration), so a bigger cache multiplies the footprint
+        # and can OOM batches that jump between pointings without ever hitting.
         self._stars_cache = {}
-        self._stars_cache_size = 4
+        self._stars_cache_size = 1
         self._stars_cache_margin = 0.02  # query this much wider, so nearby pointings hit
 
     def tempdir(self, prefix='favor2'):
