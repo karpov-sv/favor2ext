@@ -165,10 +165,17 @@ def process_file(filename, favor2=None, verbose=False, replace=False, base='phot
     sn = 5              # Minimal S/N of a measurement to keep
     spatial_order = 3       # Order of spatial zero point variations
     fwhm_spatial_order = 2  # Order of spatial FWHM variations
-    color_order = 3         # Order of the color-term polynomial (in B-V), as in the legacy pipeline
+    color_order = 1         # Color-term polynomial order in B-V. Linear is sufficient with
+                            # the DR3 synthetic B/V; higher orders overfit per frame (their
+                            # coefficients are unstable and add temporal scatter).
     use_nonlin = False      # Non-linearity is handled by calibrate.calibrate()
     crowding_threshold = 0.3  # Set FLAG_BLENDED above this aperture contamination fraction
                               # (the `crowding` column keeps the full value for finer cuts)
+    # Photometric calibration uses Gaia DR3 synthetic photometry (explicit B/V/R
+    # from XP spectra), which is more accurate than the DR2 empirical conversion.
+    # Forced photometry positions still come from the deeper DR2 catalogue below.
+    calib_catalog = 'gaiadr3syn'
+    calib_mag_limit = 12
 
     log = (verbose if callable(verbose) else print) if verbose else lambda *args, **kwargs: None
 
@@ -271,6 +278,17 @@ def process_file(filename, favor2=None, verbose=False, replace=False, base='phot
 
     log(f"{len(cat)} catalogue stars, pixel scale {3600 * pixscale:.2f} arcsec/pix")
 
+    # Separate, brighter catalogue for photometric calibration (see calib_* above)
+    cat_calib = favor2.get_stars(ra0, dec0, sr0, catalog=calib_catalog,
+                                 extra=['v<%g' % calib_mag_limit], limit=1000000)
+
+    if cat_calib is None or not len(cat_calib):
+        log(f"No calibration catalogue stars for {filename}")
+        save_objects(objname, None)
+        return
+
+    log(f"{len(cat_calib)} {calib_catalog} calibration stars (V < {calib_mag_limit})")
+
     # Detect objects - used to estimate a spatial FWHM model for aperture scaling
     # and to collect non-catalogue detections below
     obj_det = photometry.get_objects_sep(
@@ -370,16 +388,16 @@ def process_file(filename, favor2=None, verbose=False, replace=False, base='phot
     log(f"{len(obj)} objects measured with S/N > {sn} "
         f"({int(np.sum(obj['cat']))} catalogue, {int(np.sum(obj['cat'] == 0))} detections)")
 
-    # Select 'good' non-variable catalogue stars in a reasonable color range for calibration
-    cidx = (cat['good'] == 1) & (cat['var'] == 0)
-    cidx &= np.isfinite(cat['B']) & np.isfinite(cat['V'])
-    cidx &= (cat['B'] - cat['V'] > -0.5) & (cat['B'] - cat['V'] < 2.0)
+    # Select 'good' non-variable calibration stars in a reasonable color range
+    cidx = (cat_calib['good'] == 1) & (cat_calib['var'] == 0)
+    cidx &= np.isfinite(cat_calib['B']) & np.isfinite(cat_calib['V'])
+    cidx &= (cat_calib['B'] - cat_calib['V'] > -0.5) & (cat_calib['B'] - cat_calib['V'] < 2.0)
 
     # Prefer isolated stars for calibration, using the widest avoidance radius that
     # still leaves enough stars (as in the legacy pipeline). Crucial in crowded fields.
     for col in ['multi_70', 'multi_45', 'multi_30']:
-        if col in cat.colnames and np.sum(cidx & (cat[col] == 0)) > 1000:
-            cidx &= (cat[col] == 0)
+        if col in cat_calib.colnames and np.sum(cidx & (cat_calib[col] == 0)) > 1000:
+            cidx &= (cat_calib[col] == 0)
             log(f"Using {col} isolation for calibration: {int(np.sum(cidx))} stars")
             break
 
@@ -387,7 +405,7 @@ def process_file(filename, favor2=None, verbose=False, replace=False, base='phot
 
     # Photometric calibration without color term
     m = pipeline.calibrate_photometry(
-        obj, cat[cidx], sr=0.5 * fwhm * pixscale,
+        obj, cat_calib[cidx], sr=0.5 * fwhm * pixscale,
         order=spatial_order,
         use_color=False,
         accept_flags=0x01, max_intrinsic_rms=0.02,
@@ -399,7 +417,7 @@ def process_file(filename, favor2=None, verbose=False, replace=False, base='phot
     # Photometric calibration with a color-term polynomial of order `color_order`
     # (does not update the object list)
     mc = pipeline.calibrate_photometry(
-        obj, cat[cidx], sr=0.5 * fwhm * pixscale,
+        obj, cat_calib[cidx], sr=0.5 * fwhm * pixscale,
         order=spatial_order,
         use_color=color_order,
         accept_flags=0x01, max_intrinsic_rms=0.02,
