@@ -14,7 +14,110 @@ from scipy.spatial import cKDTree
 
 import calibrate
 
+import sep_x as sep
+
 from stdpipe import astrometry, photometry, pipeline
+
+# Photometry quality flags OR-ed into the SEP flags column. SEP itself uses the
+# high bits (0x200 masked, 0x800 optimal-failed, ...); the low bits are ours.
+FLAG_BLENDED = 0x1  # aperture flux is significantly contaminated by neighbours
+
+
+def aperture_flux_fraction(u, R_over_sigma, step=0.05):
+    """Fraction of a point source's flux that falls inside a circular aperture
+    when the source is offset from the aperture centre.
+
+    The source is modelled as a unit 2D Gaussian; `u` is the offset and
+    `R_over_sigma` the aperture radius, both in units of the Gaussian sigma.
+    Since the aperture-to-PSF ratio is fixed per frame, this is evaluated once
+    on a grid and interpolated. Returns F(u) for each u (F(0) < 1 due to the
+    wings falling outside the aperture)."""
+    R = float(R_over_sigma)
+    g = np.arange(-R, R + step, step)
+    xx, yy = np.meshgrid(g, g)
+    inside = xx * xx + yy * yy <= R * R
+    xin, yin = xx[inside], yy[inside]
+    cell = step * step / (2.0 * np.pi)  # includes the 1/(2 pi sigma^2) Gaussian norm
+    u = np.atleast_1d(np.asarray(u, dtype=float))
+    out = np.array([cell * np.sum(np.exp(-((xin - uu) ** 2 + yin ** 2) / 2.0)) for uu in u])
+    return out
+
+
+def compute_crowding(obj, neigh_x, neigh_y, neigh_mag, neigh_idx, fwhm, rel_aper):
+    """Per-object crowding metric: the flux from catalogue neighbours falling
+    inside the aperture, as a fraction of the object's own aperture flux.
+
+    Neighbour brightnesses come from the catalogue (Gaia), not from the frame,
+    so a faint star sitting on a bright star's wing is correctly judged a
+    negligible contaminator rather than a bright one, and the zero point cancels
+    in the flux ratio. Neighbours are weighted by the fraction of their flux that
+    reaches the aperture at their distance (`aperture_flux_fraction`)."""
+    crowding = np.zeros(len(obj))
+    if not len(neigh_x):
+        return crowding
+
+    sigma = fwhm / 2.3548
+    R_over_sigma = rel_aper * 2.3548
+
+    # Lookup table F(u)/F(0), tabulated out to where the aperture no longer
+    # catches a meaningful part of an offset source
+    ug = np.linspace(0, R_over_sigma + 8.0, 400)
+    Fu = aperture_flux_fraction(ug, R_over_sigma)
+    frac0 = Fu[0]
+
+    cutoff = (rel_aper + 6.0 / 2.3548) * fwhm  # pixels; beyond this the weight ~ 0
+
+    tree = cKDTree(np.column_stack([neigh_x, neigh_y]))
+    tx = np.asarray(obj['x'], dtype=float)
+    ty = np.asarray(obj['y'], dtype=float)
+    tmag = np.asarray(obj['_crowd_mag'], dtype=float)
+    tidx = np.asarray(obj['cat_idx'], dtype=int)
+
+    neighbours = tree.query_ball_point(np.column_stack([tx, ty]), r=cutoff)
+    for i, nb in enumerate(neighbours):
+        if not nb or not np.isfinite(tmag[i]):
+            continue
+        nb = np.asarray(nb)
+        if tidx[i] >= 0:
+            nb = nb[neigh_idx[nb] != tidx[i]]  # exclude the object itself
+        if not len(nb):
+            continue
+        d = np.hypot(neigh_x[nb] - tx[i], neigh_y[nb] - ty[i])
+        w = np.interp(d / sigma, ug, Fu) / frac0
+        crowding[i] = np.sum(10 ** (-0.4 * (neigh_mag[nb] - tmag[i])) * w)
+
+    return crowding
+
+
+def measure_shape_features(obj, image_sub, mask, fwhm, rel_aper):
+    """Measured (image-level) shape features at the forced positions, to
+    complement the catalogue-based crowding metric:
+      - flux_radius: half-light radius in pixels (blends larger, cosmic rays
+        smaller than the PSF, real stars ~ PSF),
+      - concentration: ratio of core flux to aperture flux (sharpness),
+      - centroid_offset: distance from the forced position to the windowed
+        centroid (a neighbour pulling the centroid, or an astrometric error)."""
+    x = np.ascontiguousarray(np.asarray(obj['x'], dtype=np.float64))
+    y = np.ascontiguousarray(np.asarray(obj['y'], dtype=np.float64))
+    img = np.ascontiguousarray(image_sub.astype(np.float64))
+    m = mask.astype(bool) if mask is not None else None
+
+    # Half-light radius, normalised by the object's own measured flux (not the
+    # flux within rmax, which in a crowded field is dominated by neighbours and
+    # would make this measure the field rather than the star)
+    flux = np.ascontiguousarray(np.asarray(obj['flux'], dtype=np.float64))
+    rmax = np.full(len(obj), 2.0 * fwhm)
+    fr, _ = sep.flux_radius(img, x, y, rmax, 0.5, normflux=flux, mask=m, subpix=5)
+
+    f_core, _, _ = sep.sum_circle(img, x, y, 0.5 * fwhm, mask=m, subpix=5)
+    f_aper, _, _ = sep.sum_circle(img, x, y, rel_aper * fwhm, mask=m, subpix=5)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        conc = np.where(f_aper > 0, f_core / f_aper, np.nan)
+
+    xw, yw, _ = sep.winpos(img, x, y, fwhm / 2.3548, mask=m, subpix=5)
+    offset = np.hypot(xw - x, yw - y)
+
+    return fr, conc, offset
 
 # Disable some annoying warnings from astropy
 import warnings
@@ -64,6 +167,8 @@ def process_file(filename, favor2=None, verbose=False, replace=False, base='phot
     fwhm_spatial_order = 2  # Order of spatial FWHM variations
     color_order = 3         # Order of the color-term polynomial (in B-V), as in the legacy pipeline
     use_nonlin = False      # Non-linearity is handled by calibrate.calibrate()
+    crowding_threshold = 0.3  # Set FLAG_BLENDED above this aperture contamination fraction
+                              # (the `crowding` column keeps the full value for finer cuts)
 
     log = (verbose if callable(verbose) else print) if verbose else lambda *args, **kwargs: None
 
@@ -193,10 +298,16 @@ def process_file(filename, favor2=None, verbose=False, replace=False, base='phot
     # moving objects, etc.). The `cat` flag distinguishes the two.
     xc, yc = wcs.all_world2pix(np.asarray(cat['ra'], dtype=float), np.asarray(cat['dec'], dtype=float), 0)
 
+    # Catalogue magnitude and index ride along as columns so they survive the
+    # S/N filtering inside measure_objects_sep and can be used for crowding
+    cat_mag = np.asarray(cat[effective_fname], dtype=float)
+
     obj_cat = Table()
     obj_cat['x'] = xc
     obj_cat['y'] = yc
     obj_cat['cat'] = np.ones(len(obj_cat), dtype=int)
+    obj_cat['cat_idx'] = np.arange(len(obj_cat), dtype=int)
+    obj_cat['cat_mag'] = cat_mag
 
     if obj_det is not None and len(obj_det):
         # Detections farther than one aperture from any catalogue star
@@ -209,6 +320,8 @@ def process_file(filename, favor2=None, verbose=False, replace=False, base='phot
         obj_extra['x'] = np.asarray(obj_det['x'][extra], dtype=float)
         obj_extra['y'] = np.asarray(obj_det['y'][extra], dtype=float)
         obj_extra['cat'] = np.zeros(len(obj_extra), dtype=int)
+        obj_extra['cat_idx'] = np.full(len(obj_extra), -1, dtype=int)
+        obj_extra['cat_mag'] = np.full(len(obj_extra), np.nan)
 
         obj = vstack([obj_cat, obj_extra])
         log(f"{len(obj_cat)} catalogue positions + {len(obj_extra)} non-catalogue detections")
@@ -234,13 +347,13 @@ def process_file(filename, favor2=None, verbose=False, replace=False, base='phot
     # spatial FWHM model when available (falling back to the scalar median).
     # measure_objects_sep uses SEP's native (C) grouped optimal extraction, which
     # is ~2x faster than the photutils path; positions are kept fixed.
-    obj = photometry.measure_objects_sep(
+    obj, bg_image, _ = photometry.measure_objects_sep(
         obj, image, aper=rel_aper, bkgann=rel_bkgann,
         fwhm=fwhm_model if fwhm_model is not None else fwhm,
         optimal=True, group_sources=True, fit_positions=False,
         mask=mask_full, gain=gain, bg_size=bg_size,
         centroid_iter=0, keep_negative=False, sn=sn,
-        verbose=verbose,
+        get_bg=True, verbose=verbose,
     )
 
     if obj is None or not len(obj):
@@ -249,6 +362,10 @@ def process_file(filename, favor2=None, verbose=False, replace=False, base='phot
         return
 
     obj['fwhm'] = fwhm
+
+    # Measured shape features (reusing the background from the measurement)
+    obj['flux_radius'], obj['concentration'], obj['centroid_offset'] = \
+        measure_shape_features(obj, image - bg_image, mask_full, fwhm, rel_aper)
 
     log(f"{len(obj)} objects measured with S/N > {sn} "
         f"({int(np.sum(obj['cat']))} catalogue, {int(np.sum(obj['cat'] == 0))} detections)")
@@ -306,6 +423,24 @@ def process_file(filename, favor2=None, verbose=False, replace=False, base='phot
     # separately so that it can be applied downstream using each object's color)
     obj['mag_calib_color'] = obj['mag'] + mc['zero_fn'](obj['x'], obj['y'], mag=obj['mag'])
     obj['mag_calib_color_err'] = np.hypot(obj['magerr'], mc['zero_fn'](obj['x'], obj['y'], mag=obj['mag'], get_err=True))
+
+    # Crowding: predicted neighbour flux contamination in the aperture, as a
+    # fraction of the object's own flux. Neighbours are all catalogue stars with a
+    # usable magnitude; the target brightness is its catalogue magnitude, or its
+    # calibrated magnitude for non-catalogue detections.
+    neigh_ok = np.isfinite(cat_mag)
+    obj['_crowd_mag'] = np.where(np.isfinite(obj['cat_mag']), obj['cat_mag'], obj['mag_calib'])
+    obj['crowding'] = compute_crowding(
+        obj, xc[neigh_ok], yc[neigh_ok], cat_mag[neigh_ok], np.where(neigh_ok)[0],
+        fwhm, rel_aper,
+    )
+    obj.remove_columns(['_crowd_mag', 'cat_idx', 'cat_mag'])
+
+    # Warn (do not reject) when the aperture is significantly contaminated. The
+    # grouped optimal extraction deblends, so this is a reliability indicator for
+    # downstream users, not a calibration cut (calibration star isolation is
+    # handled separately by the multi_* catalogue selection above).
+    obj['flags'][obj['crowding'] > crowding_threshold] |= FLAG_BLENDED
 
     t = Time(time)
 
