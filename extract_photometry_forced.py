@@ -408,20 +408,10 @@ def process_file(filename, favor2=None, verbose=False, replace=False, base='phot
 
     col_mag1, col_mag2 = 'B', 'V'
 
-    # Photometric calibration without color term
+    # Photometric calibration with a color-term polynomial of order `color_order`.
+    # The color term is stored separately (applied downstream using each object's
+    # colour); the spatial zero point is applied here as `zp`.
     m = pipeline.calibrate_photometry(
-        obj, cat_calib[cidx], sr=0.5 * fwhm * pixscale,
-        order=spatial_order,
-        use_color=False,
-        accept_flags=0x01, max_intrinsic_rms=0.02,
-        cat_col_ra='ra', cat_col_dec='dec',
-        cat_col_mag=effective_fname, cat_col_mag1=col_mag1, cat_col_mag2=col_mag2,
-        verbose=verbose, bg_order=bg_order, nonlin=use_nonlin,
-    )
-
-    # Photometric calibration with a color-term polynomial of order `color_order`
-    # (does not update the object list)
-    mc = pipeline.calibrate_photometry(
         obj, cat_calib[cidx], sr=0.5 * fwhm * pixscale,
         order=spatial_order,
         use_color=color_order,
@@ -432,7 +422,7 @@ def process_file(filename, favor2=None, verbose=False, replace=False, base='phot
         update=False,
     )
 
-    if not m or not mc:
+    if not m:
         log(f"Photometric match failed for {filename}")
         save_objects(objname, None)
         return
@@ -441,11 +431,6 @@ def process_file(filename, favor2=None, verbose=False, replace=False, base='phot
     obj['zp_err'] = m['zero_fn'](obj['x'], obj['y'], mag=obj['mag'], get_err=True)
     obj['mag_calib'] = obj['mag'] + obj['zp']
     obj['mag_calib_err'] = np.hypot(obj['magerr'], obj['zp_err'])
-
-    # Color-fit spatial zero point (color term NOT applied here - it is stored
-    # separately so that it can be applied downstream using each object's color)
-    obj['mag_calib_color'] = obj['mag'] + mc['zero_fn'](obj['x'], obj['y'], mag=obj['mag'])
-    obj['mag_calib_color_err'] = np.hypot(obj['magerr'], mc['zero_fn'](obj['x'], obj['y'], mag=obj['mag'], get_err=True))
 
     # Crowding: predicted neighbour flux contamination in the aperture, as a
     # fraction of the object's own flux. Neighbours are all catalogue stars with a
@@ -475,20 +460,17 @@ def process_file(filename, favor2=None, verbose=False, replace=False, base='phot
     t = Time(time)
 
     obj.meta['filter_name'] = effective_fname
-    obj.meta['color_term'] = mc['color_term']
+    obj.meta['color_term'] = m['color_term']
 
-    obj.meta['nstars_initial'] = int(np.sum(m['idx0']))
     obj.meta['nstars'] = int(np.sum(m['idx']))
     obj.meta['final_frac'] = float(np.mean(m['idx']))
-
-    obj.meta['nstars_color'] = int(np.sum(mc['idx']))
-    obj.meta['final_frac_color'] = float(np.mean(mc['idx']))
 
     resid = m['zero'] - m['zero_model']
     obj.meta['std'] = float(np.std(resid[m['idx']]))
 
-    resid_color = mc['zero'] - mc['zero_model']
-    obj.meta['std_color'] = float(np.std(resid_color[mc['idx']]))
+    # Spread of the per-object zero point across the field. A bad frame (partial
+    # cloud, poor WCS, etc.) has a larger zero-point scatter than a clean one.
+    obj.meta['zp_std'] = float(np.std(obj['zp']))
 
     obj.meta['mag_limit'] = pipeline.get_detection_limit(obj, sn=5, verbose=verbose)
 

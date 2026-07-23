@@ -61,7 +61,9 @@ class Photometry(models.Model):
     centroid_offset = models.FloatField(blank=True, null=True)
 
     std = models.FloatField(blank=True, null=True)
+    zp_std = models.FloatField(blank=True, null=True)
     nstars = models.FloatField(blank=True, null=True)
+    final_frac = models.FloatField(blank=True, null=True)
 
     class Meta:
         managed = False

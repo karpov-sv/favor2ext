@@ -29,7 +29,9 @@ COPY_COLUMNS = [
     'concentration',
     'centroid_offset',
     'std',
+    'zp_std',
     'nstars',
+    'final_frac',
 ]
 
 
@@ -93,7 +95,9 @@ def append_object_rows(buf, obj, time, channel):
     # Per-frame scalars, identical for every row
     ct = color_term(get_meta(obj, 'color_term'))
     std = get_meta(obj, 'std')
+    zp_std = get_meta(obj, 'zp_std')
     nstars = get_meta(obj, 'nstars')
+    final_frac = get_meta(obj, 'final_frac')
 
     for i in range(len(obj['ra'])):
         values = [
@@ -101,8 +105,8 @@ def append_object_rows(buf, obj, time, channel):
             channel,
             obj['ra'][i],
             obj['dec'][i],
-            obj['mag_calib_color'][i],
-            obj['mag_calib_color_err'][i],
+            obj['mag_calib'][i],
+            obj['mag_calib_err'][i],
             obj['x'][i],
             obj['y'][i],
             obj['fwhm'][i],
@@ -114,7 +118,9 @@ def append_object_rows(buf, obj, time, channel):
             obj['concentration'][i],
             obj['centroid_offset'][i],
             std,
+            zp_std,
             nstars,
+            final_frac,
         ]
         print(*[copy_value(_) for _ in values], sep='\t', file=buf)
 

@@ -25,7 +25,9 @@ CREATE TABLE photometry_new (
        centroid_offset FLOAT,
 
        std FLOAT,
-       nstars INT
+       zp_std FLOAT,
+       nstars INT,
+       final_frac FLOAT
 );
 
 -- CREATE TABLE photometry_2014 (LIKE photometry);
