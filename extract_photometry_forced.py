@@ -175,6 +175,13 @@ def process_file(filename, favor2=None, verbose=False, replace=False, base='phot
     bg_order = 2
     crowding_threshold = 0.3  # Set FLAG_BLENDED above this aperture contamination fraction
                               # (the `crowding` column keeps the full value for finer cuts)
+    save_min_concentration = 0.2  # Save-time reject for catalogue stars: drop measurements
+                                  # whose in-aperture light is not concentrated like a point
+                                  # source (a faint catalogue non-detection filled by a bright
+                                  # neighbour's wing passes sn=5 on borrowed flux). A point
+                                  # source has concentration ~0.5, a flat contaminant ~0.11.
+                                  # NaN concentration (aperture flux <= 0) is kept; free
+                                  # detections are never dropped here.
     # Photometric calibration uses Gaia DR3 synthetic photometry (explicit B/V/R
     # from XP spectra), which is more accurate than the DR2 empirical conversion.
     # Forced photometry positions still come from the deeper DR2 catalogue below.
@@ -456,6 +463,24 @@ def process_file(filename, favor2=None, verbose=False, replace=False, base='phot
     # downstream users, not a calibration cut (calibration star isolation is
     # handled separately by the multi_* catalogue selection above).
     obj['flags'][obj['crowding'] > crowding_threshold] |= FLAG_BLENDED
+
+    # Final save-time reject: exclude catalogue positions that are not genuine
+    # detections but pass the sn cut on flux borrowed from a bright neighbour's
+    # wing. Such measurements have a flat, spread-out light profile (concentration
+    # ~0.11) rather than a point source's peak (~0.5), so a low concentration is a
+    # reliable, magnitude-stable indicator that leaves well-detected stars
+    # untouched. Only catalogue stars are cut - free detections are detections by
+    # construction; NaN concentration means no information and is kept.
+    reject = (obj['cat'] == 1) & (obj['concentration'] < save_min_concentration)
+    if np.any(reject):
+        log(f"Rejecting {int(np.sum(reject))} contaminated catalogue non-detections "
+            f"(concentration < {save_min_concentration})")
+        obj = obj[~reject]
+
+    if not len(obj):
+        log(f"No objects left after concentration cut for {filename}")
+        save_objects(objname, None)
+        return
 
     t = Time(time)
 
