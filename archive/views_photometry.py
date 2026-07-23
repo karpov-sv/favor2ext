@@ -15,7 +15,6 @@ import datetime
 
 from astropy.time import Time
 from astropy.stats import mad_std
-from scipy.optimize import least_squares
 
 from .models import Photometry
 
@@ -86,45 +85,28 @@ def get_lc(request):
     return lc
 
 # TODO: move to lcs.py
-def filter_lc(mag, cbv, cbv2=None, cbv3=None, bv=None):
+def filter_lc(mag, cbv, bv=None):
+    # Apply the (linear) color term: recover each star's B-V from its own light
+    # curve and correct the per-frame color-term variation
     if bv is None:
-        bv = get_bv(mag, cbv, cbv2, cbv3)
+        bv = get_bv(mag, cbv)
 
-    res = mag + bv*cbv
+    return mag + bv*cbv
 
-    if cbv2 is not None:
-        res += bv**2*cbv2
-
-    if cbv3 is not None:
-        res += bv**3*cbv3
-
-    return res
-
-def lstsq_fn(x, mag, cbv, cbv2, cbv3):
-    return mag + x[1]*cbv + x[1]**2*cbv2 + x[1]**3*cbv3 - x[0]
-
-def get_bv(mag, cbv, cbv2=None, cbv3=None):
+def get_bv(mag, cbv):
     idx = np.isfinite(mag)
 
     if not np.sum(idx):
         return 0
 
-    if cbv2 is not None and cbv3 is not None:
-        for iter in range(1):
-            C = least_squares(lstsq_fn, [np.median(mag[idx]), 0.5], args=(mag[idx], cbv[idx], cbv2[idx], cbv3[idx]), verbose=0)
-            mag1 = C.x[0] + cbv*C.x[1] + cbv2*C.x[1]**2 + cbv3*C.x[1]**3
-            idx = np.abs(mag - mag1) < 3.0*mad_std((mag - mag1)[idx])
+    X = np.vstack([np.ones_like(mag), cbv]).T
+    Y = mag
 
-        return C.x[1]
-    else:
-        X = np.vstack([np.ones_like(mag), cbv]).T
-        Y = mag
-
-        idx = np.ones_like(Y, dtype=bool)
-        for i in range(3):
-            C = np.linalg.lstsq(X[idx], Y[idx])[0]
-            YY = np.sum(X*C, axis=1)
-            idx = np.abs(Y-YY) < 3.0*mad_std(Y-YY)
+    idx = np.ones_like(Y, dtype=bool)
+    for i in range(3):
+        C = np.linalg.lstsq(X[idx], Y[idx])[0]
+        YY = np.sum(X*C, axis=1)
+        idx = np.abs(Y-YY) < 3.0*mad_std(Y-YY)
 
         return -C[1]
 
@@ -144,8 +126,6 @@ def lc(request, mode="jpg", size=800):
         flags = np.array([_.flags for _ in lc])
         fwhms = np.array([_.fwhm for _ in lc])
         color_terms = np.array([_.color_term for _ in lc])
-        color_terms2 = np.array([_.color_term2 for _ in lc])
-        color_terms3 = np.array([_.color_term3 for _ in lc])
 
         stds = np.array([_.std for _ in lc])
         nstars = np.array([_.nstars for _ in lc])
@@ -164,8 +144,6 @@ def lc(request, mode="jpg", size=800):
         flags = np.repeat(0, len(times))
         fwhms = np.random.normal(2.0, size=len(times))
         color_terms = np.repeat(0.0, len(times))
-        color_terms2 = np.repeat(0.0, len(times))
-        color_terms3 = np.repeat(0.0, len(times))
 
         stds = np.random.normal(0.8, 0.05, size=len(times))
         nstars = np.repeat(1000, len(times))
@@ -205,8 +183,8 @@ def lc(request, mode="jpg", size=800):
     if bv_forced:
         bv = float(bv_forced)
     else:
-        bv = get_bv(mags[idx0], color_terms[idx0], color_terms2[idx0], color_terms3[idx0])
-    mags = filter_lc(mags, color_terms, color_terms2, color_terms3, bv)
+        bv = get_bv(mags[idx0], color_terms[idx0])
+    mags = filter_lc(mags, color_terms, bv)
 
     context = {}
 

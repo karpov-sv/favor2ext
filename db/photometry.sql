@@ -1,6 +1,6 @@
 -- Photometry results
-DROP TABLE IF EXISTS photometry;
-CREATE TABLE photometry (
+DROP TABLE IF EXISTS photometry_new;
+CREATE TABLE photometry_new (
        time TIMESTAMP,
 
        channel INT,
@@ -15,26 +15,30 @@ CREATE TABLE photometry (
        fwhm FLOAT,
 
        flags INT,
+       cat INT,
 
        color_term FLOAT,
-       color_term2 FLOAT,
-       color_term3 FLOAT,
+
+       crowding FLOAT,
+       flux_radius FLOAT,
+       concentration FLOAT,
+       centroid_offset FLOAT,
 
        std FLOAT,
        nstars INT
 );
 
-CREATE TABLE photometry_2014 (LIKE photometry);
-CREATE TABLE photometry_2015 (LIKE photometry);
-CREATE TABLE photometry_2016 (LIKE photometry);
-CREATE TABLE photometry_2017 (LIKE photometry);
-CREATE TABLE photometry_2018 (LIKE photometry);
-CREATE TABLE photometry_2019 (LIKE photometry);
-CREATE TABLE photometry_2020 (LIKE photometry);
+-- CREATE TABLE photometry_2014 (LIKE photometry);
+-- CREATE TABLE photometry_2015 (LIKE photometry);
+-- CREATE TABLE photometry_2016 (LIKE photometry);
+-- CREATE TABLE photometry_2017 (LIKE photometry);
+-- CREATE TABLE photometry_2018 (LIKE photometry);
+-- CREATE TABLE photometry_2019 (LIKE photometry);
+-- CREATE TABLE photometry_2020 (LIKE photometry);
 
 -- Temporary unindexed (and relatively small) table to collect photometric measurements
 -- before merging into larger (production) tables
-CREATE TABLE photometry_staging (LIKE photometry);
+CREATE TABLE photometry_staging (LIKE photometry_new);
 
 -- Maintenance snippets
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-import os, re, sys
+import os, re, sys, math
 
 import numpy as np
 
@@ -10,7 +10,7 @@ from io import StringIO
 from favor2 import Favor2
 
 
-# Columns of the favor2 `photometry` schema we populate via COPY
+# Columns of the favor2 `photometry_new` schema we populate via COPY
 COPY_COLUMNS = [
     'time',
     'channel',
@@ -22,9 +22,12 @@ COPY_COLUMNS = [
     'y',
     'fwhm',
     'flags',
+    'cat',
     'color_term',
-    'color_term2',
-    'color_term3',
+    'crowding',
+    'flux_radius',
+    'concentration',
+    'centroid_offset',
     'std',
     'nstars',
 ]
@@ -61,15 +64,15 @@ def get_meta(obj, name, default=None):
     return value
 
 
-def color_terms(value, n=3):
-    # Expand a (possibly scalar or short) color-term polynomial into exactly n
-    # coefficients c1..cn, padding missing higher orders with None
+def color_term(value):
+    # The color term is now a single (linear) coefficient; accept a scalar or a
+    # 1-element array and return the first coefficient
     if value is None:
-        return [None] * n
+        return None
 
-    value = [float(_) for _ in np.atleast_1d(value)]
+    value = np.atleast_1d(value)
 
-    return (value + [None] * n)[:n]
+    return float(value[0]) if len(value) else None
 
 
 def copy_value(value):
@@ -79,12 +82,16 @@ def copy_value(value):
     if isinstance(value, np.generic):
         value = value.item()
 
+    # Store non-finite floats (NaN/Inf) as NULL rather than writing 'nan'/'inf'
+    if isinstance(value, float) and not math.isfinite(value):
+        return r'\N'
+
     return str(value)
 
 
 def append_object_rows(buf, obj, time, channel):
     # Per-frame scalars, identical for every row
-    ct1, ct2, ct3 = color_terms(get_meta(obj, 'color_term'), 3)
+    ct = color_term(get_meta(obj, 'color_term'))
     std = get_meta(obj, 'std')
     nstars = get_meta(obj, 'nstars')
 
@@ -100,9 +107,12 @@ def append_object_rows(buf, obj, time, channel):
             obj['y'][i],
             obj['fwhm'][i],
             int(obj['flags'][i]),
-            ct1,
-            ct2,
-            ct3,
+            int(obj['cat'][i]),
+            ct,
+            obj['crowding'][i],
+            obj['flux_radius'][i],
+            obj['concentration'][i],
+            obj['centroid_offset'][i],
             std,
             nstars,
         ]

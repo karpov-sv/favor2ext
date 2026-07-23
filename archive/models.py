@@ -52,14 +52,18 @@ class Photometry(models.Model):
     fwhm = models.FloatField(blank=True, null=True)
 
     flags = models.FloatField(blank=True, null=True)
+    cat = models.IntegerField(blank=True, null=True)
     color_term = models.FloatField(blank=True, null=True)
-    color_term2 = models.FloatField(blank=True, null=True)
-    color_term3 = models.FloatField(blank=True, null=True)
+
+    crowding = models.FloatField(blank=True, null=True)
+    flux_radius = models.FloatField(blank=True, null=True)
+    concentration = models.FloatField(blank=True, null=True)
+    centroid_offset = models.FloatField(blank=True, null=True)
 
     std = models.FloatField(blank=True, null=True)
     nstars = models.FloatField(blank=True, null=True)
 
     class Meta:
         managed = False
-        db_table = 'photometry_all'
+        db_table = 'photometry_new'
         app_label = 'favor2'
