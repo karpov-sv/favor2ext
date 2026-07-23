@@ -3,9 +3,11 @@
 import os, re, sys, math
 
 import numpy as np
+import pyarrow as pa
+import pyarrow.csv as pacsv
 
 from astropy.table import Table
-from io import StringIO
+from io import BytesIO
 
 from favor2 import Favor2
 
@@ -77,57 +79,77 @@ def color_term(value):
     return float(value[0]) if len(value) else None
 
 
-def copy_value(value):
+def copy_scalar(value, n):
+    """Per-frame scalar broadcast to a column of `n` identical values."""
     if value is None or np.ma.is_masked(value):
-        return r'\N'
+        return pa.nulls(n, pa.float64())
 
     if isinstance(value, np.generic):
         value = value.item()
 
     # Store non-finite floats (NaN/Inf) as NULL rather than writing 'nan'/'inf'
     if isinstance(value, float) and not math.isfinite(value):
-        return r'\N'
+        return pa.nulls(n, pa.float64())
 
-    return str(value)
+    return pa.array(np.full(n, value))
+
+
+def copy_column(values):
+    """Per-object column, with masked and non-finite entries turned into NULLs."""
+    mask = np.ma.getmaskarray(values) if np.ma.isMaskedArray(values) else None
+    data = np.ma.getdata(np.asanyarray(values))
+
+    if np.issubdtype(data.dtype, np.floating):
+        bad = ~np.isfinite(data)
+        mask = bad if mask is None else (mask | bad)
+
+    return pa.array(data, mask=mask)
 
 
 def append_object_rows(buf, obj, time, channel):
-    # Per-frame scalars, identical for every row
-    ct = color_term(get_meta(obj, 'color_term'))
-    std = get_meta(obj, 'std')
-    zp_std = get_meta(obj, 'zp_std')
-    nstars = get_meta(obj, 'nstars')
-    final_frac = get_meta(obj, 'final_frac')
+    # The rows are formatted column-wise through Arrow: a per-cell Python loop
+    # here used to dominate the runtime, taking ~30x longer than reading the
+    # parquet file it came from
+    n = len(obj['ra'])
 
-    for i in range(len(obj['ra'])):
-        values = [
-            time,
-            channel,
-            obj['ra'][i],
-            obj['dec'][i],
-            obj['mag_calib'][i],
-            obj['mag_calib_err'][i],
-            obj['x'][i],
-            obj['y'][i],
-            obj['fwhm'][i],
-            int(obj['flags'][i]),
-            int(obj['cat'][i]),
-            ct,
-            obj['crowding'][i],
-            obj['flux_radius'][i],
-            obj['concentration'][i],
-            obj['centroid_offset'][i],
-            std,
-            zp_std,
-            nstars,
-            final_frac,
-        ]
-        print(*[copy_value(_) for _ in values], sep='\t', file=buf)
+    arrays = [
+        copy_scalar(time, n),
+        copy_scalar(channel, n),
+        copy_column(obj['ra']),
+        copy_column(obj['dec']),
+        copy_column(obj['mag_calib']),
+        copy_column(obj['mag_calib_err']),
+        copy_column(obj['x']),
+        copy_column(obj['y']),
+        copy_column(obj['fwhm']),
+        copy_column(obj['flags']),
+        copy_column(obj['cat']),
+        copy_scalar(color_term(get_meta(obj, 'color_term')), n),
+        copy_column(obj['crowding']),
+        copy_column(obj['flux_radius']),
+        copy_column(obj['concentration']),
+        copy_column(obj['centroid_offset']),
+        copy_scalar(get_meta(obj, 'std'), n),
+        copy_scalar(get_meta(obj, 'zp_std'), n),
+        copy_scalar(get_meta(obj, 'nstars'), n),
+        copy_scalar(get_meta(obj, 'final_frac'), n),
+    ]
+
+    sink = pa.BufferOutputStream()
+    pacsv.write_csv(
+        pa.Table.from_arrays(arrays, names=COPY_COLUMNS), sink,
+        pacsv.WriteOptions(include_header=False, delimiter='\t', quoting_style='none')
+    )
+
+    buf.write(sink.getvalue())
 
 
 def flush(cur, conn, buf, table, filenames):
     buf.seek(0)
-    cur.copy_from(buf, table, sep='\t', null=r'\N', columns=COPY_COLUMNS, size=65535000)
+    # Arrow writes NULLs as empty fields - none of the columns of the target
+    # table (all numeric except the `time` timestamp) may hold an empty string,
+    # so an empty field is unambiguously a NULL
+    cur.copy_from(buf, table, sep='\t', null='', columns=COPY_COLUMNS, size=65535000)
 
     print('committing...')
     conn.commit()
@@ -145,7 +167,7 @@ if __name__ == '__main__':
     parser.add_argument('-d', '--db', default='favor2', help='Database name')
     parser.add_argument('-H', '--host', dest='dbhost', help='Database host')
     parser.add_argument('-t', '--table', default='photometry_staging', help='Database table')
-    parser.add_argument('-c', '--chunk', type=int, default=500, help='Commit chunk size')
+    parser.add_argument('-c', '--chunk', type=int, default=100, help='Commit chunk size')
     parser.add_argument('-r', '--replace', action='store_true',
                         help='Re-upload files even if their .upload marker exists')
     parser.add_argument('-i', '--ignore', action='store_true', help='Ignore upload status file')
@@ -163,7 +185,7 @@ if __name__ == '__main__':
 
     N = 0
 
-    s = StringIO()
+    s = BytesIO()
     filenames = []
 
     for i, filename in enumerate(args.files):
@@ -201,7 +223,7 @@ if __name__ == '__main__':
 
         if N % args.chunk == 0:
             flush(cur, favor2.conn, s, table, filenames)
-            s = StringIO()
+            s = BytesIO()
             filenames = []
 
     if filenames:
