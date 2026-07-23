@@ -169,13 +169,14 @@ def process_file(filename, favor2=None, verbose=False, replace=False, base='phot
                             # the DR3 synthetic B/V; higher orders overfit per frame (their
                             # coefficients are unstable and add temporal scatter).
     use_nonlin = False      # Non-linearity is handled by calibrate.calibrate()
+    bg_order = 2
     crowding_threshold = 0.3  # Set FLAG_BLENDED above this aperture contamination fraction
                               # (the `crowding` column keeps the full value for finer cuts)
     # Photometric calibration uses Gaia DR3 synthetic photometry (explicit B/V/R
     # from XP spectra), which is more accurate than the DR2 empirical conversion.
     # Forced photometry positions still come from the deeper DR2 catalogue below.
     calib_catalog = 'gaiadr3syn'
-    calib_mag_limit = 12
+    calib_mag_limit = 13
 
     log = (verbose if callable(verbose) else print) if verbose else lambda *args, **kwargs: None
 
@@ -389,7 +390,8 @@ def process_file(filename, favor2=None, verbose=False, replace=False, base='phot
         f"({int(np.sum(obj['cat']))} catalogue, {int(np.sum(obj['cat'] == 0))} detections)")
 
     # Select 'good' non-variable calibration stars in a reasonable color range
-    cidx = (cat_calib['good'] == 1) & (cat_calib['var'] == 0)
+    # cidx = (cat_calib['good'] == 1) & (cat_calib['var'] == 0)
+    cidx = (cat_calib['var'] == 0)
     cidx &= np.isfinite(cat_calib['B']) & np.isfinite(cat_calib['V'])
     cidx &= (cat_calib['B'] - cat_calib['V'] > -0.5) & (cat_calib['B'] - cat_calib['V'] < 2.0)
 
@@ -411,7 +413,7 @@ def process_file(filename, favor2=None, verbose=False, replace=False, base='phot
         accept_flags=0x01, max_intrinsic_rms=0.02,
         cat_col_ra='ra', cat_col_dec='dec',
         cat_col_mag=effective_fname, cat_col_mag1=col_mag1, cat_col_mag2=col_mag2,
-        verbose=verbose, bg_order=None, nonlin=use_nonlin,
+        verbose=verbose, bg_order=bg_order, nonlin=use_nonlin,
     )
 
     # Photometric calibration with a color-term polynomial of order `color_order`
@@ -423,7 +425,7 @@ def process_file(filename, favor2=None, verbose=False, replace=False, base='phot
         accept_flags=0x01, max_intrinsic_rms=0.02,
         cat_col_ra='ra', cat_col_dec='dec',
         cat_col_mag=effective_fname, cat_col_mag1=col_mag1, cat_col_mag2=col_mag2,
-        verbose=verbose, bg_order=None, nonlin=use_nonlin,
+        verbose=verbose, bg_order=bg_order, nonlin=use_nonlin,
         update=False,
     )
 
