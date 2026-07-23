@@ -75,7 +75,10 @@ def compute_crowding(obj, neigh_x, neigh_y, neigh_mag, neigh_idx, fwhm, rel_aper
 
     neighbours = tree.query_ball_point(np.column_stack([tx, ty]), r=cutoff)
     for i, nb in enumerate(neighbours):
-        if not nb or not np.isfinite(tmag[i]):
+        if not np.isfinite(tmag[i]):
+            crowding[i] = np.nan  # target magnitude unusable -> crowding unknown
+            continue
+        if not nb:
             continue
         nb = np.asarray(nb)
         if tidx[i] >= 0:
@@ -448,8 +451,15 @@ def process_file(filename, favor2=None, verbose=False, replace=False, base='phot
     # fraction of the object's own flux. Neighbours are all catalogue stars with a
     # usable magnitude; the target brightness is its catalogue magnitude, or its
     # calibrated magnitude for non-catalogue detections.
-    neigh_ok = np.isfinite(cat_mag)
-    obj['_crowd_mag'] = np.where(np.isfinite(obj['cat_mag']), obj['cat_mag'], obj['mag_calib'])
+    # Restrict to physically plausible magnitudes: the DR2 empirical B/V conversion
+    # occasionally yields garbage values (V up to hundreds), which would otherwise
+    # produce astronomically large flux ratios and a nonsensical crowding.
+    def _usable_mag(m):
+        return np.isfinite(m) & (m > -2) & (m < 20)
+
+    neigh_ok = _usable_mag(cat_mag)
+    _crowd_mag = np.where(np.isfinite(obj['cat_mag']), obj['cat_mag'], obj['mag_calib'])
+    obj['_crowd_mag'] = np.where(_usable_mag(_crowd_mag), _crowd_mag, np.nan)
     obj['crowding'] = compute_crowding(
         obj, xc[neigh_ok], yc[neigh_ok], cat_mag[neigh_ok], np.where(neigh_ok)[0],
         fwhm, rel_aper,
