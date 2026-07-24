@@ -108,8 +108,10 @@ venv.bak/
 *.fits
 *.ipynb
 
-photometry*/
+photometry*
 cells/
 backup/
-AVG*/
+AVG*
 calibrations/
+HiPS/
+calibrations
