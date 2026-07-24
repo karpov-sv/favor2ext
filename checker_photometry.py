@@ -25,5 +25,8 @@ if __name__ == '__main__':
         if not filename:
             continue
 
+        if not os.path.exists(filename):
+            continue
+
         if args.replace or not os.path.exists(filename + '.upload'):
             print(filename)

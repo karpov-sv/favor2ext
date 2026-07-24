@@ -189,6 +189,9 @@ if __name__ == '__main__':
     filenames = []
 
     for i, filename in enumerate(args.files):
+        if not os.path.exists(filename):
+            continue
+
         if not args.replace and not args.ignore and os.path.exists(filename + '.upload'):
             # print('Skipping', filename, 'as upload file exists')
             continue
