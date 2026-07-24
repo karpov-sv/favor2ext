@@ -154,7 +154,7 @@ def save_objects(filename, obj):
     obj.write(filename, format='parquet', overwrite=True)
 
 
-def process_file(filename, favor2=None, verbose=False, replace=False, base='photometry_forced', dbname=None, dbhost=None):
+def process_file(filename, favor2=None, verbose=False, replace=False, base='photometry', dbname=None, dbhost=None):
     # Base settings
     rel_aper = 1.5      # Forced aperture radius, in units of FWHM
     # No local background annulus - the global background mesh (bg_size below)
@@ -526,7 +526,7 @@ if __name__ == '__main__':
     parser.add_argument('files', nargs='*', help='FITS files to process')
     parser.add_argument('-d', '--db', default='favor2', help='Database name')
     parser.add_argument('-H', '--host', dest='dbhost', help='Database host')
-    parser.add_argument('-p', '--photodir', default='photometry_forced', help='Base dir to store photometry')
+    parser.add_argument('-p', '--photodir', default='photometry', help='Base dir to store photometry')
     parser.add_argument('-r', '--replace', action='store_true', help='Replace already existing files')
     parser.add_argument('-v', '--verbose', action='store_true', help='Verbose')
 

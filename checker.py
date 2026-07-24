@@ -18,7 +18,7 @@ from argparse import ArgumentParser
 
 if __name__ == '__main__':
     parser = ArgumentParser(description='Keep only FITS frames without extracted photometry')
-    parser.add_argument('-p', '--photodir', default='photometry_forced',
+    parser.add_argument('-p', '--photodir', default='photometry',
                         help='Base dir where photometry .parquet files are stored')
     parser.add_argument('-r', '--replace', action='store_true',
                         help='Keep all frames, even already processed ones')
