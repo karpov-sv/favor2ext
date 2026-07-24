@@ -11,7 +11,7 @@
 {% block content %}
 
   <div class="text-center">
-    <img src="{% url 'image_view' image.id %}" class="img-thumbnail center-block stdview-image" data-stretch=1 data-zoom=1 data-grid=1 data-raw=1 />
+    <img src="{% url 'image_view' image.id %}" class="img-thumbnail mx-auto d-block stdview-image" data-stretch=1 data-zoom=1 data-grid=1 data-raw=1 />
   </div>
 
   <div class="text-center">
@@ -83,17 +83,17 @@
 
 <!-- Full FITS header -->
 <div class="card">
-  <h5 class="card-header" data-toggle="collapse" data-target="#collapseHeader" aria-expanded="false" aria-controls="collapseHeader">
+  <h5 class="card-header" role="button" data-bs-toggle="collapse" data-bs-target="#collapseHeader" aria-expanded="false" aria-controls="collapseHeader">
     Full FITS header
   </h5>
 
   <div class="collapse" id="collapseHeader">
-    <div class="card-body pr-0 pl-0 pt-0 pb-0">
+    <div class="card-body pe-0 ps-0 pt-0 pb-0">
 
       <table class="table table-sm table-striped">
         {% if keywords %}
           {% for kw in keywords %}
-            <tr {% if kw.key|lower == 'exposure' or kw.key|lower == 'shutter' or kw.key|lower == 'filter' %}class='success'{% endif %}>
+            <tr {% if kw.key|lower == 'exposure' or kw.key|lower == 'shutter' or kw.key|lower == 'filter' %}class="table-success"{% endif %}>
               <td>{{kw.key}}:</td>
               <td>{{kw.value}}</td>
               <td>{{kw.comment}}</td>

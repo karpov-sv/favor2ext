@@ -147,10 +147,6 @@
 
 {% block content %}
 
-<!-- Cutouts -->
-
-  <!-- <h3>Photometry</h3> -->
-
 {% if message %}
   <div class="alert alert-warning" role="alert">
     {{ message }}
@@ -162,118 +158,67 @@
   </div>
 {% endif %}
 
-<form class="form mb-4" role="form" action="{% url 'search_photometry' %}" method="get"><!-- {% csrf_token %}  -->
-  <div class="form-group">
-    <div class="input-group">
-      <div class="input-group-prepend">
-        <span class="input-group-text" id="addon-coords">Position:</span>
-      </div>
-      <input type="text" class="form-control" id="coords" name="coords" {% if coords %}value="{{ coords }}"{% endif %}
-             placeholder="Coordinates or SIMBAD object name" size=40 aria-label="Coordinates" aria-describedby="addon-coords">
-
-      <div class="input-group-append">
-        <span class="input-group-text" id="addon-sr">Radius:</span>
-      </div>
-      <div class="input-group-append">
-        <input type="text" class="form-control" name="sr_value" placeholder="Radius" size=15 {% if sr_value %}value="{{ sr_value }}"{% else %}value="15"{% endif %} aria-label="Radius" aria-describedby="addon-sr">
-      </div>
-
-      <div class="input-group-append">
-        <select class="custom-select" name="sr_units" title="Units"  aria-label="Units">
-          <option value="arcsec" {% if sr_units == 'arcsec' %}selected{% endif %}>Arcsec</option>
-          <option value="arcmin" {% if sr_units == 'arcmin' %}selected{% endif %}>Arcmin</option>
-          <option value="deg" {% if sr_units == 'deg' %}selected{% endif %}>Deg</option>
-        </select>
-      </div>
-
-    </div>
+<form class="mb-4" role="form" action="{% url 'search_photometry' %}" method="get">
+  <div class="input-group mb-3">
+    <span class="input-group-text" id="addon-coords">Position:</span>
+    <input type="text" class="form-control" id="coords" name="coords" {% if coords %}value="{{ coords }}"{% endif %} placeholder="Coordinates or SIMBAD object name" aria-label="Coordinates" aria-describedby="addon-coords">
+    <span class="input-group-text" id="addon-sr">Radius:</span>
+    <input type="text" class="form-control" name="sr_value" placeholder="Radius" {% if sr_value %}value="{{ sr_value }}"{% else %}value="15"{% endif %} aria-label="Radius" aria-describedby="addon-sr">
+    <select class="form-select" name="sr_units" title="Units" aria-label="Units">
+      <option value="arcsec" {% if sr_units == 'arcsec' %}selected{% endif %}>Arcsec</option>
+      <option value="arcmin" {% if sr_units == 'arcmin' %}selected{% endif %}>Arcmin</option>
+      <option value="deg" {% if sr_units == 'deg' %}selected{% endif %}>Deg</option>
+    </select>
   </div>
 
-  <div class="form-group">
-    <div class="input-group">
-      <!-- Site -->
-      <div class="input-group-prepend">
-        <span class="input-group-text" id="addon-channel">Channel:</span>
-      </div>
+  <div class="input-group mb-3">
+    <span class="input-group-text" id="addon-channel">Channel:</span>
+    <select class="form-select" name="channel" title="Telescope channel" aria-label="Channel" aria-describedby="addon-channel">
+      <option value="all">All</option>
+      {% for vchannel in channels %}
+        <option value="{{ vchannel.channel }}" {% if vchannel.channel == channel %}selected{% endif %}>{{ vchannel.channel }}</option>
+      {% endfor %}
+    </select>
 
-      <select class="custom-select" name="channel" title="Telescope channel"  aria-label="Channel" aria-describedby="addon-channel">
-        <option value="all">All</option>
-        {% for vchannel in channels %}
-          <option value="{{ vchannel.channel }}" {% if vchannel.channel == channel %}selected{% endif %}>{{ vchannel.channel }}</option>
-        {% endfor %}
-      </select>
-
-      <!-- Filter -->
-      <div class="input-group-prepend">
-        <span class="input-group-text" id="addon-filter">Filter:</span>
-      </div>
-
-      <select class="custom-select" name="filter" title="Telescope filter"  aria-label="Filter" aria-describedby="addon-filter">
-        <option value="all">All</option>
-        {% for vfilter in filters %}
-          <option value="{{ vfilter.filter }}" {% if vfilter.filter == filter %}selected{% endif %}>{{ vfilter.filter }}</option>
-        {% endfor %}
-      </select>
-
-    </div>
-
+    <span class="input-group-text" id="addon-filter">Filter:</span>
+    <select class="form-select" name="filter" title="Telescope filter" aria-label="Filter" aria-describedby="addon-filter">
+      <option value="all">All</option>
+      {% for vfilter in filters %}
+        <option value="{{ vfilter.filter }}" {% if vfilter.filter == filter %}selected{% endif %}>{{ vfilter.filter }}</option>
+      {% endfor %}
+    </select>
   </div>
 
-  <div class="form-group row">
-
+  <div class="row mb-3 align-items-center">
     <!-- Nights -->
-    <div class="input-group col-sm">
-      <input type="text" class="form-control" name="night1" placeholder="YYYY_MM_DD" size=20 {% if night1 %}value="{{ night1 }}"{% endif %} aria-label="Night" aria-describedby="addon-night1">
-
-      <div class="input-group-append">
-        <span class="input-group-text" id="addon-sr"> <= Night <= </span>
+    <div class="col-sm mb-2">
+      <div class="input-group">
+        <input type="text" class="form-control" name="night1" placeholder="YYYY_MM_DD" {% if night1 %}value="{{ night1 }}"{% endif %} aria-label="Night" aria-describedby="addon-night1">
+        <span class="input-group-text">&le; Night &le;</span>
+        <input type="text" class="form-control" name="night2" placeholder="YYYY_MM_DD" {% if night2 %}value="{{ night2 }}"{% endif %} aria-label="Night" aria-describedby="addon-night2">
       </div>
-
-      <input type="text" class="form-control" name="night2" placeholder="YYYY_MM_DD" size=20 {% if night2 %}value="{{ night2 }}"{% endif %}aria-label="Night" aria-describedby="addon-night2">
-
     </div>
 
-    <!-- Mag -->
-    <!--
-    <div class="input-group col-sm">
-      <div class="input-group-append">
-        <span class="input-group-text" id="addon-magerr"> MagErr < </span>
+    <div class="col-sm mb-2">
+      <div class="d-flex align-items-center flex-wrap gap-2">
+        <div class="form-check form-check-inline m-0">
+          <input class="form-check-input" type="checkbox" id="nofiltering" name="nofiltering" {% if nofiltering %}checked{% endif %}>
+          <label class="form-check-label" for="nofiltering">Disable quality cuts</label>
+        </div>
+        <div class="form-check form-check-inline m-0">
+          <input class="form-check-input" type="checkbox" id="detailed" name="detailed" {% if detailed %}checked{% endif %}>
+          <label class="form-check-label" for="detailed">Debug</label>
+        </div>
+        <div class="input-group" style="width:auto;">
+          <span class="input-group-text" id="addon-bv">B-V:</span>
+          <input type="text" class="form-control" name="bv_forced" placeholder="Auto" {% if bv_forced %}value="{{ bv_forced }}"{% endif %} aria-label="B-V" aria-describedby="addon-bv" title="B-V color for color term reduction" style="max-width:8rem;">
+        </div>
       </div>
-
-      <input type="text" class="form-control" name="magerr" placeholder="Max MagErr" size=20 {% if magerr %}value="{{ magerr }}"{% endif %}aria-label="MagErr" aria-describedby="addon-magerr">
-
-      <div class="input-group-append">
-        <span class="input-group-text" id="addon-magerr"> Nstars >= </span>
-      </div>
-
-      <input type="text" class="form-control" name="nstars" placeholder="Min Nstars" size=20 {% if nstars %}value="{{ nstars }}"{% endif %}aria-label="Nstars" aria-describedby="addon-nstars" title="Minimum number of stars used for frame calibration">
-
     </div>
-    -->
-
-    <div class="input-group col-sm">
-      <div class="form-check form-check-inline">
-        <input class="form-check-input" type="checkbox" id="nofiltering" name="nofiltering" {% if nofiltering %}checked{% endif %}>
-        <label class="form-check-label" for="nofiltering">Disable quality cuts</label>
-      </div>
-
-      <div class="form-check form-check-inline">
-        <input class="form-check-input" type="checkbox" id="detailed" name="detailed" {% if detailed %}checked{% endif %}>
-        <label class="form-check-label" for="detailed">Debug</label>
-      </div>
-
-      <div class="input-group-append">
-        <span class="input-group-text" id="addon-magerr">B-V:</span>
-      </div>
-
-      <input type="text" class="form-control" name="bv_forced" placeholder="Auto" size=20 {% if bv_forced %}value="{{ bv_forced }}"{% endif %}aria-label="B-V" aria-describedby="addon-bv" title="B-V color for color term reduction">
-
-    </div>
-
   </div>
 
   <!-- Buttons -->
-  <div class="input-group">
+  <div class="mb-2">
     <button type="submit" class="btn btn-secondary">Search</button>
   </div>
 

@@ -9,6 +9,7 @@ from . import settings
 from . import views
 from . import views_images
 from . import views_photometry
+from . import views_stats
 
 urlpatterns = [
     # Index
@@ -20,6 +21,10 @@ urlpatterns = [
 
     # Nights
     re_path(r'^nights/?$', views_images.images_nights, name='nights'),
+
+    # Archive statistics
+    re_path(r'^stats/?$', views_stats.stats, name='stats'),
+    re_path(r'^stats/json$', views_stats.stats_json, name='stats_json'),
 
     # Detailed image view
     re_path(r'^images/(?P<id>\d+)/?$', views_images.image_details, name='image_details'),

@@ -1,0 +1,174 @@
+{% extends "template.html" %}
+
+{% block ptitle %}Statistics : Mini-MegaTORTORA Sky Survey{% endblock %}
+{% block title %}Archive statistics{% endblock %}
+
+{% block head %}
+  <script src="https://cdn.plot.ly/plotly-latest.min.js"></script>
+  <style>
+   .stats-card .stats-label {
+     text-transform: uppercase;
+     font-size: 0.8rem;
+     color: #6c757d;
+   }
+   .stats-card .stats-value {
+     font-size: 1.5rem;
+     font-weight: 600;
+   }
+   .stats-chart {
+     width: 100%;
+     height: 400px;
+   }
+  </style>
+
+  <script type="text/javascript">
+   var statsUrl = "{{ stats_json_url|escapejs }}";
+
+   var layoutBase = {
+     autosize: true,
+     margin: {t: 40, r: 20, b: 60, l: 60},
+     font: {size: 11},
+   };
+   var plotConfig = {responsive: true, displaylogo: false};
+
+   function fmtInt(v) {
+     return (v === null || v === undefined) ? '-' : Number(v).toLocaleString();
+   }
+
+   function fmtNight(v) {
+     return v ? String(v).replace(/_/g, '-') : '-';
+   }
+
+   function renderTimeline(rows) {
+     if (!rows || !rows.length) {
+       document.getElementById('timelineChart').textContent = 'No data';
+       return;
+     }
+     Plotly.newPlot('timelineChart', [{
+       type: 'bar',
+       x: rows.map(function(r) { return r.period; }),
+       y: rows.map(function(r) { return Number(r.count); }),
+       marker: {color: '#4c78a8'},
+       hovertemplate: '%{x}<br>%{y:,} images<extra></extra>',
+     }], Object.assign({}, layoutBase, {
+       title: {text: 'Images per month'},
+       xaxis: {title: {text: 'Month'}, showgrid: false},
+       yaxis: {title: {text: 'Images'}, rangemode: 'tozero'},
+     }), plotConfig);
+   }
+
+   function renderChannels(rows) {
+     if (!rows || !rows.length) {
+       document.getElementById('channelChart').textContent = 'No data';
+       return;
+     }
+     Plotly.newPlot('channelChart', [{
+       type: 'bar',
+       x: rows.map(function(r) { return r.label; }),
+       y: rows.map(function(r) { return Number(r.count); }),
+       marker: {color: '#72b7b2'},
+       hovertemplate: 'Channel %{x}<br>%{y:,} images<extra></extra>',
+     }], Object.assign({}, layoutBase, {
+       title: {text: 'Images per channel'},
+       xaxis: {title: {text: 'Channel'}, type: 'category'},
+       yaxis: {title: {text: 'Images'}, rangemode: 'tozero'},
+     }), plotConfig);
+   }
+
+   function renderTypes(rows) {
+     if (!rows || !rows.length) {
+       document.getElementById('typeChart').textContent = 'No data';
+       return;
+     }
+     Plotly.newPlot('typeChart', [{
+       type: 'pie',
+       hole: 0.35,
+       labels: rows.map(function(r) { return r.label; }),
+       values: rows.map(function(r) { return Number(r.count); }),
+       textinfo: 'label+percent',
+       hovertemplate: '%{label}<br>%{value:,} images<extra></extra>',
+     }], Object.assign({}, layoutBase, {
+       title: {text: 'Image types'},
+       showlegend: true,
+       legend: {orientation: 'h', y: -0.1},
+     }), plotConfig);
+   }
+
+   $(document).ready(function() {
+     fetch(statsUrl)
+       .then(function(response) {
+         if (!response.ok) { throw new Error('HTTP ' + response.status); }
+         return response.json();
+       })
+       .then(function(data) {
+         document.getElementById('statsStatus').style.display = 'none';
+
+         var s = data.summary || {};
+         document.getElementById('totalImages').textContent = fmtInt(s.total_images);
+         document.getElementById('totalNights').textContent = fmtInt(s.total_nights);
+         document.getElementById('firstNight').textContent = fmtNight(s.first_night);
+         document.getElementById('lastNight').textContent = fmtNight(s.last_night);
+
+         renderTimeline(data.timeline);
+         renderChannels(data.distributions.channels);
+         renderTypes(data.distributions.types);
+       })
+       .catch(function(error) {
+         console.warn(error);
+         var el = document.getElementById('statsStatus');
+         el.className = 'alert alert-danger';
+         el.textContent = 'Could not load archive statistics.';
+       });
+   });
+  </script>
+{% endblock %}
+
+{% block content %}
+  <div id="statsStatus" class="alert alert-secondary" role="status">
+    Loading statistics...
+  </div>
+
+  <div class="row mb-4">
+    <div class="col-6 col-md-3 mb-3">
+      <div class="card stats-card h-100"><div class="card-body">
+        <div class="stats-label">Images</div>
+        <div id="totalImages" class="stats-value">-</div>
+      </div></div>
+    </div>
+    <div class="col-6 col-md-3 mb-3">
+      <div class="card stats-card h-100"><div class="card-body">
+        <div class="stats-label">Nights</div>
+        <div id="totalNights" class="stats-value">-</div>
+      </div></div>
+    </div>
+    <div class="col-6 col-md-3 mb-3">
+      <div class="card stats-card h-100"><div class="card-body">
+        <div class="stats-label">First night</div>
+        <div id="firstNight" class="stats-value">-</div>
+      </div></div>
+    </div>
+    <div class="col-6 col-md-3 mb-3">
+      <div class="card stats-card h-100"><div class="card-body">
+        <div class="stats-label">Last night</div>
+        <div id="lastNight" class="stats-value">-</div>
+      </div></div>
+    </div>
+  </div>
+
+  <div class="card mb-4"><div class="card-body">
+    <div id="timelineChart" class="stats-chart"></div>
+  </div></div>
+
+  <div class="row">
+    <div class="col-12 col-lg-6 mb-4">
+      <div class="card h-100"><div class="card-body">
+        <div id="channelChart" class="stats-chart"></div>
+      </div></div>
+    </div>
+    <div class="col-12 col-lg-6 mb-4">
+      <div class="card h-100"><div class="card-body">
+        <div id="typeChart" class="stats-chart"></div>
+      </div></div>
+    </div>
+  </div>
+{% endblock %}

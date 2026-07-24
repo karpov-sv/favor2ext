@@ -20,7 +20,7 @@
     </div>
   {% endif %}
 
-<div class="pull-right">
+<div class="float-end">
   {% if request.GET.singlepage %}
     <a href="?{{ request.GET|GET_remove:"singlepage"|GET_urlencode }}" title="Show pagination">Multi-page</a>
   {% else %}
