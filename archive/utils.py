@@ -1,18 +1,49 @@
-from __future__ import absolute_import, division, print_function, unicode_literals
-
 from django.db import connections, transaction
 from django.shortcuts import redirect
 
 import posixpath
-try:
-    from urllib import urlencode
-except:
-    from urllib.parse import urlencode
+import functools
+import hashlib
+import pickle
+from urllib.parse import urlencode
+
+from django.core.cache import cache
+from django.contrib.auth.decorators import user_passes_test
+from django.core.exceptions import PermissionDenied
+
+_MISSING = object()
 
 
-from django.contrib.auth.decorators import permission_required, user_passes_test, PermissionDenied
+def memoize(timeout=600, make_key=None):
+    """Cache a function's return value in the Django cache framework.
+
+    `make_key` may be supplied to build a stable key from the arguments;
+    otherwise the (module, qualname, args, kwargs) tuple is pickled and hashed.
+    Note the result must be picklable and is considered fresh for `timeout`
+    seconds -- fine for the read-mostly archive queries."""
+    def decorator(func):
+        @functools.wraps(func)
+        def wrapper(*args, **kwargs):
+            if make_key:
+                key = make_key(*args, **kwargs)
+            else:
+                key_data = (func.__module__, func.__qualname__, args, kwargs)
+                key = f"{func.__module__}.{func.__qualname__}:{hashlib.md5(pickle.dumps(key_data)).hexdigest()}"
+
+            result = cache.get(key, _MISSING)
+            if result is not _MISSING:
+                return result
+
+            result = func(*args, **kwargs)
+            cache.set(key, result, timeout)
+            return result
+
+        return wrapper
+    return decorator
+
 
 #@transaction.commit_on_success
+@memoize(timeout=600)
 def db_query(string, params, db='favor2', debug=False, simplify=True):
     connection = connections[db]
 
@@ -57,7 +88,7 @@ def permission_required_or_403(perm, login_url=None):
         if user.has_perm(perm):
             return True
         # In case the 403 handler should be called raise the exception
-        if user.is_authenticated():
+        if user.is_authenticated:
             raise PermissionDenied
         # As the last resort, show the login form
         return False
@@ -85,3 +116,14 @@ def redirect_get(url_or_view, *args, **kwargs):
         response['Location'] += '?' + urlencode(get_params)
 
     return response
+
+
+class IgnorePermissionDeniedFilter:
+    """Keep expected PermissionDenied (403) responses out of the error log."""
+    def filter(self, record):
+        # Django stores the exception info in record.exc_info
+        if record.exc_info:
+            exc_type, exc_value, _ = record.exc_info
+            if isinstance(exc_value, PermissionDenied):
+                return False
+        return True

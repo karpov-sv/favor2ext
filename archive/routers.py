@@ -1,5 +1,3 @@
-from __future__ import absolute_import, division, print_function, unicode_literals
-
 class ArchiveRouter(object):
     def db_for_read(self, model, **hints):
         if model._meta.app_label == 'favor2':
@@ -20,8 +18,9 @@ class ArchiveRouter(object):
             return True
         return False
 
-    def allow_syncdb(self, db, model):
-        if db == 'favor2' or model._meta.app_label == "favor2":
-            return False # we're not using syncdb on our legacy database
-        else: # but all other models/databases are fine
-            return True
+    def allow_migrate(self, db, app_label, model_name=None, **hints):
+        # Never migrate the managed=False observational models, and never let
+        # Django's own tables be created in the observational 'favor2' database.
+        if app_label == 'favor2' or db == 'favor2':
+            return False
+        return None

@@ -1,0 +1,33 @@
+{% extends "template.html" %}
+
+{% block ptitle %}Login : Mini-MegaTORTORA Sky Survey{% endblock %}
+
+{% block title %}{% endblock %}
+
+{% block content %}
+
+  <div class="row justify-content-center">
+    <div class="col-md-6">
+      <h2>Mini-MegaTORTORA Archive Authentication</h2>
+
+      {% if form.errors %}
+        <div class="alert alert-danger" role="alert">
+          Can't log you in with the username and/or password entered. Please try again.
+        </div>
+      {% endif %}
+
+      <form method="post" action="{% url 'login' %}" role="form" class="form">
+        {% csrf_token %}
+        <div class="form-group">
+          <input type="text" name="{{ form.username.name }}" class="form-control" id="username" placeholder="Username" required autofocus>
+        </div>
+        <div class="form-group">
+          <input type="password" name="{{ form.password.name }}" class="form-control" id="password" placeholder="Password" required>
+        </div>
+        <button type="submit" class="btn btn-primary btn-block">Log in</button>
+        <input type="hidden" name="next" value="{{ next }}" />
+      </form>
+    </div>
+  </div>
+
+{% endblock %}

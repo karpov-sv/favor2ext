@@ -1,5 +1,3 @@
-from __future__ import absolute_import, division, print_function, unicode_literals
-
 from django.http import HttpResponse, FileResponse
 from django.template.response import TemplateResponse
 from django.shortcuts import redirect
@@ -8,57 +6,36 @@ from django.views.decorators.csrf import csrf_protect
 
 from django.db.models import Count
 
-import os, sys, posixpath
+import os, sys, posixpath, io
 from matplotlib.backends.backend_agg import FigureCanvasAgg as FigureCanvas
 from matplotlib.figure import Figure
+from matplotlib.axes import Axes
+from matplotlib import colormaps
 import numpy as np
+import cv2
+
+from astropy.visualization import simple_norm, ImageNormalize
+from astropy.visualization.stretch import HistEqStretch
 
 import warnings
 warnings.simplefilter(action='ignore', category=FutureWarning)
 
 from skimage.transform import rescale
-try:
-    # python2
-    from StringIO import StringIO
-except ImportError:
-    # python3
-    from io import StringIO
+from io import BytesIO
 
 from astropy.io import fits
 from astropy.wcs import WCS
 
+from django.contrib.auth.decorators import permission_required
+
 from .models import Images
-from .utils import permission_required_or_403
 from . import settings
+from .image_data import find_calibration_image, load_raw, load_calibrated
 
 # Favor2ext modules
 from favor2 import calibrate
 from favor2 import utils
 from favor2 import Favor2, parse_time, get_night
-
-# TODO: memoize the result
-def find_calibration_image(image, type='masterdark'):#, night=None, site=None, ccd=None, serial=None, exposure=None, cropped_width=None, cropped_height=None, filter=None, binning=None):
-    # return None
-    calibs = Images.objects.all()
-    calibs = calibs.filter(type=type)
-
-    calibs = calibs.filter(channel=image.channel)
-    calibs = calibs.filter(shutter=image.shutter)
-
-    if type in ['masterflat']:
-        calibs = calibs.filter(filter=image.filter)
-        calibs = calibs.filter(pos0=image.pos0)
-        calibs = calibs.filter(pos1=image.pos1)
-
-    # print(type, image.site, image.ccd, image.serial, image.binning, image.keywords['NAXIS1'], image.keywords['NAXIS2'], image.filter, image.exposure)
-
-    calibs1 = calibs.filter(night__lte=image.night).order_by('-night')
-    if calibs1.first():
-        return calibs1.first()
-    else:
-        # No frames earlier than the date, let's look for a later one!
-        calibs1 = calibs.filter(night__gte=image.night).order_by('night')
-        return calibs1.first()
 
 def get_images(request):
     images = Images.objects.all()
@@ -105,6 +82,7 @@ def get_images(request):
 
     return images
 
+@permission_required('auth.can_view_images', raise_exception=True)
 def images_list(request):
     context = {}
 
@@ -147,6 +125,7 @@ def images_list(request):
 
     return TemplateResponse(request, 'images.html', context=context)
 
+@permission_required('auth.can_view_images', raise_exception=True)
 def images_cutouts(request):
     context = {}
 
@@ -189,6 +168,7 @@ def images_cutouts(request):
 
     return TemplateResponse(request, 'images_cutouts.html', context=context)
 
+@permission_required('auth.can_view_images', raise_exception=True)
 def image_details(request, id=0):
     context = {}
 
@@ -214,62 +194,139 @@ def image_details(request, id=0):
 
     return TemplateResponse(request, 'image.html', context=context)
 
+def image_response(data, qq=[2.5, 99.75], stretch='linear', cmap='Blues_r', quality=75):
+    """Render a 2D array to a JPEG HttpResponse using a fast OpenCV path."""
+    finite = data[np.isfinite(data)]
+    limits = np.percentile(finite, qq) if finite.size else np.array([0.0, 1.0])
+
+    if limits[1] <= limits[0]:
+        limits[1] = limits[0] + 1.0
+
+    if stretch == 'histeq':
+        norm = ImageNormalize(stretch=HistEqStretch(data), vmin=limits[0], vmax=limits[1])
+    elif stretch != 'linear':
+        norm = simple_norm(data, stretch, vmin=limits[0], vmax=limits[1], power=2)
+    else:
+        norm = None
+
+    if norm is None:
+        data = (data - limits[0]) / (limits[1] - limits[0])
+    else:
+        data = norm(data)
+
+    data = np.clip(np.nan_to_num(np.asarray(data, dtype=np.double)), 0.0, 1.0)
+
+    data = (255 * colormaps[cmap](data)).astype(np.uint8) # RGBA
+
+    # OpenCV expects BGRA, and our data origin is at the bottom
+    data = cv2.cvtColor(data, cv2.COLOR_RGBA2BGRA)
+    data = cv2.flip(data, 0)
+
+    success, buf = cv2.imencode('.jpg', data, [cv2.IMWRITE_JPEG_QUALITY, int(quality)])
+    if not success:
+        return HttpResponse(status=500)
+
+    return HttpResponse(buf.tobytes(), content_type='image/jpeg')
+
+
+@permission_required('auth.can_view_images', raise_exception=True)
 @cache_page(3600)
 def image_preview(request, id=0, size=0):
-    print('image_preview', id, size)
-
     image = Images.objects.get(id=id)
-    filename = image.filename
-    filename = posixpath.join(settings.BASE_DIR, filename)
-
-    data = fits.getdata(filename, -1).astype(np.double)
-    header = fits.getheader(filename, -1)
 
     if 'size' in request.GET:
         size = int(request.GET.get('size', 0))
 
-    if 'raw' not in request.GET:
-        if image.type not in ['masterdark', 'masterflat']:
-            dark = None
-
-            if image.type not in ['dark', 'zero']:
-                cdark = find_calibration_image(image, 'masterdark')
-                if cdark is not None:
-                    dark = fits.getdata(cdark.filename, -1)
-
-            if dark is not None:
-                data,header = calibrate.calibrate(data, header, dark=dark) # Subtract dark and linearize
-                # data -= dark
-
-                if image.type not in ['masterflat', 'flat']:
-                    cflat = find_calibration_image(image, 'masterflat')
-                    if cflat is not None:
-                        flat = fits.getdata(cflat.filename, -1)
-                        idx = flat > 0.5
-                        data[idx] *= np.median(flat[idx])/flat[idx]
-
-        ldata = data
+    # Cached raw / calibrated pixel data (independent of display options below)
+    if 'raw' in request.GET:
+        data, header = load_raw(image)
     else:
-        ldata,lheader = data,header
+        dark_image, flat_image = None, None
+        if image.type not in ['masterdark', 'masterflat', 'dark', 'zero']:
+            dark_image = find_calibration_image(image, 'masterdark')
+            if dark_image is not None and image.type not in ['masterflat', 'flat']:
+                flat_image = find_calibration_image(image, 'masterflat')
+        data, header = load_calibrated(image, dark_image, flat_image)
 
-    if size:
-        data = rescale(data, size/data.shape[1], mode='reflect', anti_aliasing=True, preserve_range=True)
+    show_grid = bool(int(request.GET.get('grid', 0)))
+    zoom = int(request.GET.get('zoom', 1))
 
-    figsize = (data.shape[1], data.shape[0])
+    stretch = request.GET.get('stretch', 'linear')
+    qq = [float(request.GET.get('qmin', 2.5)), float(request.GET.get('qmax', 99.75))]
+    cmap = request.GET.get('cmap', 'Blues_r')
+    quality = int(request.GET.get('quality', 75))
 
-    fig = Figure(facecolor='white', dpi=72, figsize=(figsize[0]/72, figsize[1]/72))
+    # Zoom / pan window centred on the (dx, dy) offset
+    height, width = data.shape
+    if zoom > 1:
+        x0 = width/2 + float(request.GET.get('dx', 0)) * width/4
+        y0 = height/2 + float(request.GET.get('dy', 0)) * height/4
 
-    limits = np.percentile(ldata[np.isfinite(ldata)], [2.5, float(request.GET.get('qq', 99.75))])
+        half_width = 0.5 * width / zoom
+        half_height = 0.5 * height / zoom
 
-    fig.figimage(data, vmin=limits[0], vmax=limits[1], origin='lower', cmap=request.GET.get('cmap', 'Blues_r'))
+        xlim = [int(x0 - half_width), int(x0 + half_width)]
+        ylim = [int(y0 - half_height), int(y0 + half_height)]
+    else:
+        xlim = [0, width - 1]
+        ylim = [0, height - 1]
 
-    canvas = FigureCanvas(fig)
+    if not show_grid:
+        # Fast OpenCV-based rendering
+        if zoom > 1:
+            target_width = xlim[1] - xlim[0]
+            target_height = ylim[1] - ylim[0]
 
-    response = HttpResponse(content_type='image/jpeg')
-    canvas.print_jpg(response)
+            padded = np.zeros((target_height, target_width), dtype=np.double)
 
-    return response
+            src_x1, src_y1 = max(0, xlim[0]), max(0, ylim[0])
+            src_x2, src_y2 = min(width, xlim[1]), min(height, ylim[1])
 
+            if src_x2 > src_x1 and src_y2 > src_y1:
+                dst_x1, dst_y1 = src_x1 - xlim[0], src_y1 - ylim[0]
+                padded += np.nanmedian(data[src_y1:src_y2, src_x1:src_x2])
+                padded[dst_y1:dst_y1 + (src_y2 - src_y1), dst_x1:dst_x1 + (src_x2 - src_x1)] = data[src_y1:src_y2, src_x1:src_x2]
+
+            data = padded
+
+        if size:
+            data = cv2.resize(data, [int(size), int(size * data.shape[0]/data.shape[1])], interpolation=cv2.INTER_AREA)
+
+        return image_response(data, stretch=stretch, qq=qq, cmap=cmap, quality=quality)
+
+    # Grid / axes rendering via stdpipe
+    from stdpipe import plots
+
+    figsize = [width, height]
+    if size and figsize[0] != size:
+        figsize[1] = size*figsize[1]/figsize[0]
+        figsize[0] = size
+
+    fig = Figure(dpi=72, figsize=(figsize[0]/72, figsize[1]/72))
+    dx = 40/figsize[0]
+    dy = 20/figsize[1]
+    ax = Axes(fig, [dx, dy, 0.99 - 2*dx, 0.99 - dy])
+    ax.grid(color='white', alpha=0.3)
+    fig.add_axes(ax)
+
+    plots.imshow(
+        data, ax=ax, mask=None,
+        show_axis=True, show_colorbar=True,
+        origin='lower', interpolation='nearest',
+        cmap=cmap, stretch=stretch, qq=qq,
+        r0=float(request.GET.get('r0', 0)),
+        max_plot_size=1024, xlim=xlim, ylim=ylim, fast=True,
+    )
+
+    ax.set_xlim(*xlim)
+    ax.set_ylim(*ylim)
+
+    buf = io.BytesIO()
+    fig.savefig(buf, format='jpeg', pil_kwargs={'quality': quality})
+
+    return HttpResponse(buf.getvalue(), content_type='image/jpeg')
+
+@permission_required('auth.can_view_images', raise_exception=True)
 def image_download(request, id, raw=True):
     image = Images.objects.get(id=id)
 
@@ -277,7 +334,7 @@ def image_download(request, id, raw=True):
     filename = posixpath.join(settings.BASE_DIR, filename)
 
     if raw or image.type in ['masterdark', 'masterflat', 'dcurrent', 'bias']:
-        response = HttpResponse(FileResponse(file(filename)), content_type='application/octet-stream')
+        response = FileResponse(open(filename, 'rb'), content_type='application/octet-stream')
         response['Content-Disposition'] = 'attachment; filename='+os.path.split(filename)[-1]
         response['Content-Length'] = os.path.getsize(filename)
         return response
@@ -303,7 +360,7 @@ def image_download(request, id, raw=True):
                         idx = flat > 0.5
                         data[idx] *= np.median(flat[idx])/flat[idx]
 
-        s = StringIO()
+        s = BytesIO()
         fits.writeto(s, data, header)
 
         response = HttpResponse(s.getvalue(), content_type='application/octet-stream')
@@ -311,6 +368,7 @@ def image_download(request, id, raw=True):
         response['Content-Length'] = len(s.getvalue())
         return response
 
+@permission_required('auth.can_view_images', raise_exception=True)
 @cache_page(3600)
 def images_nights(request):
     # nights = Images.objects.order_by('-night').values('night').annotate(count=Count('night'))
@@ -327,6 +385,7 @@ def images_nights(request):
 
     return TemplateResponse(request, 'nights.html', context=context)
 
+@permission_required('auth.can_analyze_images', raise_exception=True)
 # @cache_page(3600)
 def image_analysis(request, id=0, mode='fwhm'):
     image = Images.objects.get(id=id)
@@ -508,27 +567,17 @@ def image_analysis(request, id=0, mode='fwhm'):
 
     return response
 
+@permission_required('auth.can_view_images', raise_exception=True)
 @cache_page(3600)
 def image_cutout(request, id=0, size=0, mode='view'):
     image = Images.objects.get(id=id)
     filename = image.filename
     filename = posixpath.join(settings.BASE_DIR, filename)
 
-    data = fits.getdata(filename, -1)
-    header = fits.getheader(filename, -1)
-
-    cdark = find_calibration_image(image, 'masterdark')
-    if cdark is not None:
-        dark = fits.getdata(cdark.filename, -1)
-
-        if dark is not None:
-            data,header = calibrate.calibrate(data, header, dark=dark) # Subtract dark and linearize
-
-            cflat = find_calibration_image(image, 'masterflat')
-            if cflat is not None:
-                flat = fits.getdata(cflat.filename, -1)
-                idx = flat > 0.5
-                data[idx] *= np.median(flat[idx])/flat[idx]
+    # Cached calibrated pixel data, shared across cutouts from the same frame
+    dark_image = find_calibration_image(image, 'masterdark')
+    flat_image = find_calibration_image(image, 'masterflat') if dark_image is not None else None
+    data, header = load_calibrated(image, dark_image, flat_image)
 
     ra,dec,sr = float(request.GET.get('ra')), float(request.GET.get('dec')), float(request.GET.get('sr'))
 
@@ -539,7 +588,7 @@ def image_cutout(request, id=0, size=0, mode='view'):
     crop,cropheader = utils.crop_image(data, x0, y0, r0, header)
 
     if mode == 'download':
-        s = StringIO()
+        s = BytesIO()
         fits.writeto(s, crop, cropheader)
 
         response = HttpResponse(s.getvalue(), content_type='application/octet-stream')

@@ -1,5 +1,3 @@
-from __future__ import absolute_import, division, print_function, unicode_literals
-
 from django.http import HttpResponse
 from django.template.response import TemplateResponse
 from django.shortcuts import redirect
@@ -9,14 +7,11 @@ from django.views.decorators.csrf import csrf_protect
 from django.db.models import Count, Min, Sum, Avg
 
 import datetime, re
-try:
-    from urllib import urlencode
-except:
-    from urllib.parse import urlencode
+from urllib.parse import urlencode
 
 
 from .models import Images
-from .utils import permission_required_or_403, redirect_get, db_query
+from .utils import redirect_get, db_query
 
 # Favor2ext modules
 from favor2.resolve import resolve

@@ -11,7 +11,7 @@
 {% block content %}
 
   <div class="text-center">
-    <a href="{% url 'image_full' image.id %}" title="Click for a full-size image"><img src="{% url 'image_view' image.id %}" class="img-thumbnail center-block"/></a>
+    <img src="{% url 'image_view' image.id %}" class="img-thumbnail center-block stdview-image" data-stretch=1 data-zoom=1 data-grid=1 data-raw=1 />
   </div>
 
   <div class="text-center">
@@ -22,16 +22,18 @@
     <a href="{% url 'image_download' image.id %}" title="Click to download original file"><i class="fa fa-download"></i> Download FITS</a>
     <span> - </span>
     <a href="{% url 'image_download_processed' image.id %}" title="Click to download processed file"><i class="fa fa-download"></i> Processed FITS</a>
-    <br>
-    <a href="{% url 'image_bg' image.id %}" title="Click to inspect image background" onClick="return popupImage(event, '{%  url 'image_bg' image.id %}', 'Background', true)"><i class="fa fa-map"></i> Background</a>
-    <span> - </span>
-    <a href="{% url 'image_fwhm' image.id %}" title="Click to inspect image FWHM"  onClick="return popupImage(event, '{%  url 'image_fwhm' image.id %}', 'FWHM', true)"><i class="fa fa-bullseye"></i> FWHM</a>
-    <span> - </span>
-    <a href="{% url 'image_wcs' image.id %}" title="Click to inspect image WCS" onClick="return popupImage(event, '{%  url 'image_wcs' image.id %}', 'WCS', true)"><i class="fa fa-map-marker"></i> WCS</a>
-    <span> - </span>
-    <a href="{% url 'image_filters' image.id %}" title="Click to inspect image filters" onClick="return popupImage(event, '{%  url 'image_filters' image.id %}', 'Filters', true)"><i class="fa fa-cubes"></i> Filters</a>
-    <span> - </span>
-    <a href="{% url 'image_zero' image.id %}" title="Click to inspect image ZERO" onClick="return popupImage(event, '{%  url 'image_zero' image.id %}', 'Zero point', true)"><i class="fa fa-map-o"></i> Zero point</a>
+    {% if perms.auth.can_analyze_images %}
+      <br>
+      <a href="{% url 'image_bg' image.id %}" title="Click to inspect image background" onClick="return popupImage(event, '{%  url 'image_bg' image.id %}', 'Background', true)"><i class="fa fa-map"></i> Background</a>
+      <span> - </span>
+      <a href="{% url 'image_fwhm' image.id %}" title="Click to inspect image FWHM"  onClick="return popupImage(event, '{%  url 'image_fwhm' image.id %}', 'FWHM', true)"><i class="fa fa-bullseye"></i> FWHM</a>
+      <span> - </span>
+      <a href="{% url 'image_wcs' image.id %}" title="Click to inspect image WCS" onClick="return popupImage(event, '{%  url 'image_wcs' image.id %}', 'WCS', true)"><i class="fa fa-map-marker"></i> WCS</a>
+      <span> - </span>
+      <a href="{% url 'image_filters' image.id %}" title="Click to inspect image filters" onClick="return popupImage(event, '{%  url 'image_filters' image.id %}', 'Filters', true)"><i class="fa fa-cubes"></i> Filters</a>
+      <span> - </span>
+      <a href="{% url 'image_zero' image.id %}" title="Click to inspect image ZERO" onClick="return popupImage(event, '{%  url 'image_zero' image.id %}', 'Zero point', true)"><i class="fa fa-map-o"></i> Zero point</a>
+    {% endif %}
   </div>
 
 <table class="table table-sm table-striped mb-4">

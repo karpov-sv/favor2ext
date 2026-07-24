@@ -1,14 +1,5 @@
-from __future__ import absolute_import, division, print_function, unicode_literals
-
-try:
-    from urllib2 import urlopen
-except:
-    from urllib.request import urlopen
-
-try:
-    from urllib import urlencode
-except:
-    from urllib.parse import urlencode
+from urllib.request import urlopen
+from urllib.parse import urlencode
 
 import xml.dom.minidom as minidom
 import re

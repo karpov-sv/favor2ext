@@ -19,3 +19,4 @@ django
 django-debug-toolbar
 django-el-pagination  # pagination (INSTALLED_APPS + el_pagination_tags templatetag)
 Markdown              # rendering in the archive.templatetags.filters template tag
+opencv-python         # fast interactive image_preview rendering (cv2 in views_images)

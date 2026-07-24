@@ -1,16 +1,9 @@
-from __future__ import absolute_import, division, print_function, unicode_literals
-
 from django import template
 from django.template.defaultfilters import stringfilter
 from django.utils.safestring import mark_safe
 from django.db.models import Avg, Min, Max, StdDev
-try:
-    # older Django
-    from django.core.urlresolvers import reverse
-except:
-    # newer one
-    from django.urls import reverse
-    
+from django.urls import reverse
+
 import datetime, re
 import numpy as np
 import markdown

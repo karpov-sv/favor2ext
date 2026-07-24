@@ -1,0 +1,51 @@
+/* Interactive image overlay controls (see image_overlay.js) */
+
+.stdview-image-container {
+    position: relative;
+    display: inline-block;
+}
+
+.stdview-image-overlay {
+    background: var(--bs-body-bg, #ffffff);
+    color: var(--bs-body-color, #212529);
+    font-size: 0.8em;
+    display: inline-block;
+    position: absolute;
+    top: 1.5em;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    padding: 0.2em 0.4em;
+    border-radius: 0.3em;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+    opacity: 0;
+    transition: .3s ease;
+    white-space: nowrap;
+    z-index: 100;
+}
+
+.stdview-image-container:hover .stdview-image-overlay {
+    opacity: 0.9;
+}
+
+.stdview-image-overlay select {
+    margin: 0 0.1em;
+}
+
+.stdview-image-loading {
+    position: relative;
+}
+
+.stdview-image-loading::after {
+    content: "Loading...";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    opacity: 1.0;
+    display: block;
+    background: var(--bs-body-bg, #ffffff);
+    color: var(--bs-body-color, #212529);
+    padding: 1em;
+    border: 1px dotted red;
+    border-radius: 0.3em;
+}

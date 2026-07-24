@@ -30,8 +30,15 @@ pip install -r requirements.txt
 # Create master superflats for a night range
 ./make_superflats.py --night1 20200101 --night2 20200131
 
-# Run the Django web server (development)
-cd archive && python manage.py runserver
+# Run the Django web server (development); manage.py lives at the repo root
+python manage.py runserver
+
+# One-time web setup: create the auth/session tables (sqlite 'default' DB),
+# the custom permissions, and an admin account. The image/night/cutout pages
+# are gated behind can_view_images / can_analyze_images (photometry stays public).
+python manage.py migrate
+python manage.py defaultpermissions
+python manage.py createsuperuser
 
 # Full processing chain: only unprocessed frames are submitted as SLURM jobs
 ./search.py -H 147.231.11.123 -t survey -f Clear --night1 2026_01_01 \
@@ -130,5 +137,6 @@ Stored in `calibrations/` as per-(channel, shutter) FITS files:
 - `routers.py` — directs model queries to the `favor2` PostgreSQL database
 
 The app imports the shared library as the `favor2` package (`from favor2 import calibrate, utils,
-Favor2`); this relies on the repo root being on `sys.path` (set by `archive.py` / `wsgi.py`).
+Favor2`); this relies on the repo root being on `sys.path` (the case when running via `manage.py`
+from the repo root, or `wsgi.py`, which appends it explicitly).
 Database connections use the `favor2` DB alias routed via `ArchiveRouter`.

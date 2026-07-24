@@ -1,8 +1,8 @@
-from __future__ import absolute_import, division, print_function, unicode_literals
-
 from django.http import HttpResponse
+from django.contrib import admin
+from django.contrib.auth import views as auth_views
 from django.contrib.staticfiles.urls import staticfiles_urlpatterns
-from django.urls import include, re_path
+from django.urls import include, re_path, reverse_lazy
 
 from . import settings
 
@@ -52,6 +52,15 @@ urlpatterns = [
     re_path(r'^search/?$', views.search, name='search'),
     re_path(r'^search/cutouts/?$', views.search, {'mode':'cutouts'}, name='search_cutouts'),
     re_path(r'^search/photometry/?$', views.search, {'mode':'photometry'}, name='search_photometry'),
+
+    # Auth
+    re_path(r'^login/$', auth_views.LoginView.as_view(), name='login'),
+    re_path(r'^logout/$', auth_views.LogoutView.as_view(), name='logout'),
+    re_path(r'^password/$', auth_views.PasswordChangeView.as_view(success_url=reverse_lazy('password_change_done')), name='password'),
+    re_path(r'^password/done/$', auth_views.PasswordChangeDoneView.as_view(), name='password_change_done'),
+
+    # Admin panel
+    re_path(r'^admin/', admin.site.urls),
 
     # Robots
     re_path(r'^robots.txt$', lambda r: HttpResponse("User-agent: *\nDisallow: /\n", content_type="text/plain")),

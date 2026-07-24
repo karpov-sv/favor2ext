@@ -1,0 +1,22 @@
+{% extends "template.html" %}
+
+{% block ptitle %}403 : Mini-MegaTORTORA Sky Survey{% endblock %}
+
+{% block title %}Access denied{% endblock %}
+
+{% block content %}
+
+  <p>
+    This part of the archive is not in open access.
+  </p>
+
+  <p>
+    Unfortunately, you don't have permission to access it. Please try to log in
+    as a different user, or ask the administrator to grant you access.
+  </p>
+
+  {% if not user.is_authenticated %}
+    <a class="btn btn-primary" href="{% url 'login' %}?next={{ request.get_full_path }}">Log in</a>
+  {% endif %}
+
+{% endblock %}
