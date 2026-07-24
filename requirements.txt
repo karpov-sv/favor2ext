@@ -17,3 +17,5 @@ python-decouple      # configuration via decouple.config (favor2.py)
 # Web archive (Django app in archive/)
 django
 django-debug-toolbar
+django-el-pagination  # pagination (INSTALLED_APPS + el_pagination_tags templatetag)
+Markdown              # rendering in the archive.templatetags.filters template tag
