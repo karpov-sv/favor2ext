@@ -71,12 +71,18 @@ Fast, path-based pipeline prefilters (read filenames on stdin, write survivors o
 
 ### Key Modules
 
-- **`favor2.py`** — `Favor2` class (subclasses `stdpipe.db.DB`): DB queries, image retrieval,
-  `get_stars()` catalogue cone searches (with an LRU-ish cache), night/time utilities.
-- **`calibrate.py`** — Per-channel/shutter CCD calibration using log-space polynomial
+The shared library lives in the **`favor2/`** package (importable as `favor2`); the top-level
+`*.py` are executable scripts. `favor2/__init__.py` re-exports the `favor2.favor2` public API,
+so `from favor2 import Favor2, get_night, parse_time` works, while other modules are submodules
+(`from favor2 import calibrate`, `from favor2.resolve import resolve`).
+
+- **`favor2/favor2.py`** — `Favor2` class (subclasses `stdpipe.db.DB`): DB queries, image
+  retrieval, `get_stars()` catalogue cone searches (with an LRU-ish cache), night/time utilities.
+- **`favor2/calibrate.py`** — Per-channel/shutter CCD calibration using log-space polynomial
   non-linearity correction plus bias/dark handling.
-- **`resolve.py`** — Local object-name/coordinate resolver used by the Django app (via the
-  `archive/parent -> ..` symlink). `search.py` uses `stdpipe.resolve` instead.
+- **`favor2/resolve.py`** — Local object-name/coordinate resolver used by the Django app.
+  `search.py` uses `stdpipe.resolve` instead.
+- **`favor2/utils.py`, `favor2/lowess.py`** — plotting/stat helpers (`utils` is used by the web app).
 - **`checker.py`, `checker_photometry.py`** — pipeline prefilters (see above).
 - Source detection, catalogue cross-matching, WCS solving and photometric calibration live
   in the external **`stdpipe`** package; the former local `survey.py` / `match.py` / `db.py`
@@ -123,6 +129,6 @@ Stored in `calibrations/` as per-(channel, shutter) FITS files:
 - `models.py` — ORM models for `Images` and `Photometry` tables
 - `routers.py` — directs model queries to the `favor2` PostgreSQL database
 
-The app imports pipeline modules from the repo root through the `archive/parent -> ..` symlink
-(e.g. `from .parent import calibrate, utils`, `from .parent.favor2 import Favor2`). Database
-connections use the `favor2` DB alias routed via `ArchiveRouter`.
+The app imports the shared library as the `favor2` package (`from favor2 import calibrate, utils,
+Favor2`); this relies on the repo root being on `sys.path` (set by `archive.py` / `wsgi.py`).
+Database connections use the `favor2` DB alias routed via `ArchiveRouter`.

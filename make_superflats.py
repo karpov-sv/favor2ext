@@ -11,7 +11,7 @@ from astropy.io import fits
 import sep_x as sep
 
 from favor2 import Favor2, parse_time
-from calibrate import calibrate
+from favor2.calibrate import calibrate
 
 
 def process_cfg(cfg, dbname=None, dbhost=None, replace=False):

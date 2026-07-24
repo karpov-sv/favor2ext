@@ -12,7 +12,7 @@ from astropy.table import Table, vstack
 
 from scipy.spatial import cKDTree
 
-import calibrate
+from favor2 import calibrate
 
 import sep_x as sep
 

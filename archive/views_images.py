@@ -32,10 +32,9 @@ from .utils import permission_required_or_403
 from . import settings
 
 # Favor2ext modules
-from .parent import calibrate
-# from .fram import survey
-from .parent import utils
-from .parent.favor2 import Favor2, parse_time, get_night
+from favor2 import calibrate
+from favor2 import utils
+from favor2 import Favor2, parse_time, get_night
 
 # TODO: memoize the result
 def find_calibration_image(image, type='masterdark'):#, night=None, site=None, ccd=None, serial=None, exposure=None, cropped_width=None, cropped_height=None, filter=None, binning=None):

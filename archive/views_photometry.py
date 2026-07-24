@@ -18,7 +18,7 @@ from astropy.stats import mad_std
 
 from .models import Photometry
 
-from .parent.favor2 import get_time_from_night
+from favor2 import get_time_from_night
 
 def radectoxieta(ra, dec, ra0=0, dec0=0):
     ra,dec = [np.asarray(_) for _ in (ra,dec)]

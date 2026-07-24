@@ -9,7 +9,7 @@ from astropy.io import fits
 from astropy.stats import mad_std
 from astropy.time import Time
 
-import calibrate
+from favor2 import calibrate
 
 from stdpipe import astrometry, photometry, pipeline
 
