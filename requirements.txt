@@ -1,0 +1,19 @@
+# Python dependencies for favor2ext (Mini-MegaTORTORA archive & photometry pipeline).
+# Install with:  pip install -r requirements.txt
+# Requires Python 3 (the active pipeline; a few legacy *1.py scripts are Python 2).
+
+# Core photometry pipeline (astrometry, photometry, calibration, db). This also
+# pulls in the scientific stack it shares with favor2ext - numpy, scipy, astropy,
+# matplotlib, statsmodels, astroscrappy, scikit-image and sep-x (imported here as
+# sep_x) - so those are not listed separately.
+stdpipe
+
+# Used directly by favor2ext, on top of what stdpipe provides:
+pyarrow              # Parquet I/O for the photometry_forced tables
+reproject            # coadd / tesselation utilities
+psycopg2-binary      # PostgreSQL driver (used via stdpipe.db)
+python-decouple      # configuration via decouple.config (favor2.py)
+
+# Web archive (Django app in archive/)
+django
+django-debug-toolbar

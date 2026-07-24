@@ -23,7 +23,6 @@ try:
 except ImportError:
     # python3
     from io import StringIO
-from esutil import htm
 
 from astropy.io import fits
 from astropy.wcs import WCS
