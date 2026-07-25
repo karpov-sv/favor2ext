@@ -205,8 +205,12 @@ def process_file(filename, favor2=None, verbose=False, replace=False, base='phot
     time = parse_time(header['TIME'])
     shutter = header.get('SHUTTER', -1)
 
-    if fname not in ['Clear'] or channel == 9:
+    if fname not in ['Clear']:
         return
+
+    # Exclude channel 9
+    # if channel == 9:
+    #     return
 
     # Mini-MegaTORTORA 'Clear' filter is closest to Johnson V
     effective_fname = 'V' if fname == 'Clear' else fname
