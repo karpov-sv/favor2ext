@@ -254,7 +254,7 @@
 
   {% if not lc %}
     <div class="form-text text-muted">
-      It will extract all photometric measurements for the specified sky point, within the search radius.<br>
+      It will extract all photometric measurements for the specified sky point, within the search radius.
     </div>
   {% endif %}
 </form>
@@ -263,7 +263,7 @@
   <div id="messageDiv">
   </div>
 
-  <div id="dataDiv">
+  <div id="dataDiv" class="mb-2">
 
     <div class="row">
       <div id="lcDiv" class="col-sm" style="width:100%, height:600px">
@@ -316,5 +316,108 @@
   </div>
 
 {% endif %}
+
+<div>
+  <p>
+    <a data-bs-toggle="collapse" href="#helpBlock" role="button" aria-expanded="false" aria-controls="helpBlock">About the data and the controls</a>
+  </p>
+</div>
+
+<div class="collapse {% if not lc %}show{% else %}hide{% endif %} mb-4" id="helpBlock">
+  <h6>How the data are measured</h6>
+  <p>
+    The archive contains <b>forced aperture photometry</b> of the wide-field survey frames acquired in
+    white light (the <i>Clear</i> filter). Every frame is first corrected for the CCD non-linearity,
+    dark-subtracted and flat-fielded, then measured in a circular aperture of <b>1.5 FWHM</b> radius
+    placed at the positions of all <i>Gaia</i> DR2 stars brighter than G = 14, plus at the positions of
+    any significant objects detected on the frame itself but absent from the catalogue (the
+    <code>Cat</code> column tells the two apart). The sky level is removed using a global 128 pixel
+    background mesh rather than a local annulus, which is more robust in crowded fields. Only the
+    measurements with signal-to-noise ratio above 5 are stored.
+  </p>
+
+  <h6>How they are calibrated</h6>
+  <p>
+    Every frame is calibrated against <b>Gaia DR3 synthetic photometry</b> (stars brighter than V = 13),
+    fitting a spatially variable zero point (third order polynomial over the frame) together with a
+    single <b>linear color term</b> in B&minus;V. The resulting magnitudes are in the <b>Johnson V</b>
+    system, as the <i>Clear</i> band is closest to it.
+  </p>
+  <p>
+    The stored magnitude has the zero point applied but <b>not</b> the color term, since the intrinsic
+    color of an arbitrary star is not known in advance. Instead, this page recovers the B&minus;V of
+    your object from its own light curve &mdash; by fitting the dependence of its magnitude on the
+    per-frame color term &mdash; and then corrects every point as
+    <code>Mag + (B&minus;V) &times; ColorTerm</code>. This removes most of the frame-to-frame scatter
+    caused by varying atmospheric and instrumental transmission. The fitted value is shown in the plot
+    title and may be overridden with the <i>B-V</i> field.
+  </p>
+
+  <h6>What filtering is applied</h6>
+  <p>
+    Unless <i>Disable quality cuts</i> is checked, the displayed light curve is cleaned by:
+  </p>
+  <ul>
+    <li>dropping the measurements flagged during the extraction &mdash; masked or saturated pixels,
+      failed extraction and similar (the <i>blended</i> flag alone, set when catalogue neighbours
+      contaminate the aperture, is kept, and such points are drawn in gray when the cuts are off);</li>
+    <li>iteratively rejecting the frames with unusually large photometric residual scatter
+      (<code>Std</code>) or unusually poor seeing (<code>FWHM</code>), both clipped at three median
+      absolute deviations above the median.</li>
+  </ul>
+  <p>
+    Additionally, the extraction itself already rejects catalogue stars whose in-aperture light is not
+    concentrated like a point source, which removes faint non-detections filled by a bright neighbour's
+    wings.
+  </p>
+
+  <h6>Input controls</h6>
+  <ul>
+    <li><b>Position</b> &mdash; sky coordinates in any common format, or a name resolvable through SIMBAD.</li>
+    <li><b>Radius</b> &mdash; cone search radius around that position, 15 arcsec by default and limited
+      to 5 arcmin. Larger values mix neighbouring stars into one light curve.</li>
+    <li><b>Channel</b> &mdash; restricts the data to a single one of the nine telescope channels.</li>
+    <li><b>Night</b> &mdash; restricts the data to a range of observing nights, given as
+      <code>YYYY_MM_DD</code>. Nights roll over at local noon.</li>
+    <li><b>Max error</b> &mdash; keeps only the measurements with magnitude error below this value. It
+      applies to individual measurements, before any averaging.</li>
+    <li><b>Disable quality cuts</b> &mdash; shows all the measurements, including the flagged ones.</li>
+    <li><b>Debug</b> &mdash; adds diagnostic panels showing the magnitude against the seeing, the color
+      term, the zero point scatter and the image concentration, useful for spotting systematics.</li>
+    <li><b>Average close points</b> &mdash; the survey acquires several consecutive exposures per
+      channel before repointing, so the measurements come in tight clumps about 20 seconds apart
+      separated by much larger gaps. This option combines each clump into a single point using an
+      inverse-variance weighted mean, so its uncertainty shrinks roughly as the square root of the
+      number of combined measurements. The <i>within</i> field sets the largest gap still considered
+      to belong to the same clump; a group is additionally never allowed to span more than three such
+      intervals, so a long continuous sequence is binned rather than collapsed into one point.</li>
+    <li><b>B-V</b> &mdash; forces the color used for the color term correction instead of fitting it,
+      which is useful for a faint or strongly variable object where the fit is unreliable.</li>
+  </ul>
+
+  <h6>Format of the downloaded files</h6>
+  <p>
+    <b>Download full data</b> returns every measurement matching your query, with all the stored
+    columns, exactly as they are in the database &mdash; <b>no color term correction, no quality cuts
+      and no averaging</b>. Only the search constraints themselves (position, nights, channel and maximal
+    error) are applied. Missing values are written as <code>nan</code>. The columns are:
+  </p>
+  <pre class="small text-wrap mb-2"># Date Time MJD Channel RA Dec Mag Magerr X Y FWHM Flags Cat ColorTerm Crowding FluxRadius Concentration CentroidOffset Std ZpStd Nstars FinalFrac MagCalib</pre>
+  <p>
+    Here <code>Mag</code> is the raw calibrated magnitude without the color term, while
+    <code>MagCalib</code> is the color corrected one; the B&minus;V used for it is given in the first
+    comment line of the file, as it is fitted per query. <code>Std</code>, <code>ZpStd</code>,
+    <code>Nstars</code> and <code>FinalFrac</code> describe the calibration of the whole frame, while
+    <code>Crowding</code>, <code>FluxRadius</code>, <code>Concentration</code> and
+    <code>CentroidOffset</code> characterize the individual measurement and may be used for your own
+    filtering.
+  </p>
+  <p>
+    <b>Short and filtered</b> returns the points exactly as they are filtered, corrected and displayed
+    above, in three whitespace-separated columns kept for compatibility with the legacy software:
+  </p>
+  <pre class="small text-wrap mb-0"># MJD Mag Magerr</pre>
+
+</div>
 
 {% endblock %}
