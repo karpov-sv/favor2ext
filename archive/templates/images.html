@@ -39,7 +39,9 @@
       <th>Exposure</th>
       <th>Channel</th>
       <th>RA Dec</th>
-      <th>Preview</th>
+      {% if request.GET.preview %}
+        <th style="width: 140px">Preview</th>
+      {% endif %}
       <!-- <th></th> -->
     </tr>
     {% for image in images %}
@@ -69,9 +71,11 @@
 
         <td title="Alt/Az {{ image.keywords.TEL_ALT }} {{ image.keywords.TEL_AZ }}">{{ image.ra|floatformat:3 }} {{ image.dec|floatformat:3 }}</td>
 
-        <td><a href="{% url 'image_details' image.id %}" title="View image details">
-          <img src="{% url 'image_preview' image.id %}?raw" class="img-thumbnail">
-        </a></td>
+        {% if request.GET.preview %}
+          <td><a href="{% url 'image_details' image.id %}" title="View image details">
+            <img src="{% url 'image_preview' image.id %}?raw" class="img-thumbnail">
+          </a></td>
+        {% endif %}
         <!-- <td><a href="{% url 'image_download' image.id %}" title="Download FITS"><i class="fa fa-download"></i> </a></td> -->
       </tr>
     {% endfor %}

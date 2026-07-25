@@ -166,6 +166,9 @@ def images_cutouts(request):
 
     context['images'] = images
 
+    # Cutout previews are the point of this page, so no preview toggle here
+    context['cutouts'] = True
+
     return TemplateResponse(request, 'images_cutouts.html', context=context)
 
 @permission_required('auth.can_view_images', raise_exception=True)

@@ -97,4 +97,14 @@
     </span>
   {% endif %}
 
+  {% if not cutouts %}
+    <nav class="me-2">
+      <ul class="pagination pagination-sm justify-content-center">
+        <li class="page-item disabled"><span class="page-link">Previews:</span></li>
+        <li class="page-item {% if request.GET.preview %}active{% endif %}"><a class="page-link" href="?{{ request.GET|GET_append:"preview"|GET_urlencode }}">Show</a></li>
+        <li class="page-item {% if not request.GET.preview %}active{% endif %}"><a class="page-link" href="?{{ request.GET|GET_remove:"preview"|GET_urlencode }}">Hide</a></li>
+      </ul>
+    </nav>
+  {% endif %}
+
 </div>
