@@ -1,9 +1,9 @@
 {% load filters %}
 
-<div class="row">
+<div class="row justify-content-center">
 
   {% if channels %}
-    <nav class="me-2">
+    <nav class="col-md-auto">
       <ul class="pagination pagination-sm justify-content-center">
         <li class="page-item disabled"><span class="page-link">Channels:</span></li>
         {% for channel in channels %}
@@ -17,7 +17,7 @@
   {% endif %}
 
   {% if filters %}
-    <nav class="me-2">
+    <nav class="col-md-auto">
       <ul class="pagination pagination-sm justify-content-center">
         <li class="page-item disabled"><span class="page-link">Filters:</span></li>
         {% for filter in filters %}
@@ -31,7 +31,7 @@
   {% endif %}
 
   {% if types %}
-    <nav class="me-2">
+    <nav class="col-md-auto">
       <ul class="pagination pagination-sm justify-content-center">
         <li class="page-item disabled"><span class="page-link">Types:</span></li>
         {% for type in types %}
@@ -46,7 +46,7 @@
 
   {% if request.GET.night %}
     <span>
-      <nav class="me-2">
+      <nav class="col-md-auto">
         <ul class="pagination pagination-sm justify-content-center">
           <li class="page-item disabled"><span class="page-link">Night:</span></li>
           <li class="page-item active"><span class="page-link">{{ request.GET.night }}</span></li>
@@ -58,7 +58,7 @@
 
   {% if request.GET.night1 or request.GET.night2 %}
     <span>
-      <nav class="me-2">
+      <nav class="col-md-auto">
         <ul class="pagination pagination-sm justify-content-center">
           {% if request.GET.night1 %}
             <li class="page-item active"><span class="page-link">{{ request.GET.night1 }}</span></li>
@@ -75,7 +75,7 @@
 
   {% if request.GET.maxdist %}
     <span>
-      <nav class="me-2">
+      <nav class="col-md-auto">
         <ul class="pagination pagination-sm justify-content-center">
           <li class="page-item disabled"><span class="page-link">Max Dist:</span></li>
           <li class="page-item active"><span class="page-link">{{ request.GET.maxdist }}</span></li>
@@ -87,7 +87,7 @@
 
   {% if request.GET.filename %}
     <span>
-      <nav class="me-2">
+      <nav class="col-md-auto">
         <ul class="pagination pagination-sm justify-content-center">
           <li class="page-item disabled"><span class="page-link">Filename:</span></li>
           <li class="page-item active"><span class="page-link">{{ request.GET.filename }}</span></li>
@@ -98,7 +98,7 @@
   {% endif %}
 
   {% if not cutouts %}
-    <nav class="me-2">
+    <nav class="col-md-auto">
       <ul class="pagination pagination-sm justify-content-center">
         <li class="page-item disabled"><span class="page-link">Previews:</span></li>
         <li class="page-item {% if request.GET.preview %}active{% endif %}"><a class="page-link" href="?{{ request.GET|GET_append:"preview"|GET_urlencode }}">Show</a></li>
