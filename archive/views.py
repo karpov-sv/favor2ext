@@ -36,7 +36,7 @@ def search(request, mode='images'):
 
         params = {}
 
-        for _ in ['type', 'shutter', 'filter', 'night1', 'night2', 'channel', 'maxdist', 'filename', 'coords', 'magerr', 'nstars', 'bv_forced', 'nofiltering', 'detailed']:
+        for _ in ['type', 'shutter', 'filter', 'night1', 'night2', 'channel', 'maxdist', 'filename', 'coords', 'magerr', 'nstars', 'bv_forced', 'nofiltering', 'detailed', 'average', 'average_window']:
             if request.GET.get(_) and request.GET.get(_) != 'all':
                 params[_] = request.GET.get(_)
 

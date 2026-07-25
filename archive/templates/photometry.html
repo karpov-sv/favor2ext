@@ -52,6 +52,16 @@
        yaxis: {title: 'Magnitude', autorange: 'reversed', automargin: true, showline: true, zeroline: false},
      });
 
+     var layout_zp_std = Object.assign({}, layout_global, {
+       xaxis: {title: 'Zero point std', automargin: true, showline: true, zeroline: false},
+       yaxis: {title: 'Magnitude', autorange: 'reversed', automargin: true, showline: true, zeroline: false},
+     });
+
+     var layout_conc = Object.assign({}, layout_global, {
+       xaxis: {title: 'Concentration', automargin: true, showline: true, zeroline: false},
+       yaxis: {title: 'Magnitude', autorange: 'reversed', automargin: true, showline: true, zeroline: false},
+     });
+
      var config = {responsive: true}
 
      var detailed = {% if detailed %}true{% else %}false{%endif%};
@@ -65,6 +75,8 @@
        if(detailed) {
          Plotly.newPlot('fwhmDiv', [], layout_fwhm, config);
          Plotly.newPlot('stdDiv', [], layout_std, config);
+         Plotly.newPlot('zpStdDiv', [], layout_zp_std, config);
+         Plotly.newPlot('concDiv', [], layout_conc, config);
        }
 
        Plotly.d3.json('{{ lc_json|safe }}', function(error, data){
@@ -89,6 +101,8 @@
        var data_lc = [];
        var data_fwhm = [];
        var data_std = [];
+       var data_zp_std = [];
+       var data_conc = [];
        var scatter_type = webgl_support() ? 'scattergl' : 'scatter';
 
        for(var i=0; i < lcs.length; i++) {
@@ -99,7 +113,8 @@
          var color = [];
 
          for(var ii=0; ii < lc.times.length; ii++) {
-           custom.push('Channel = ' + lc.channels[ii] + ' FWHM = ' + lc.fwhms[ii].toFixed(2) + '<br>' + 'Nstars = ' + lc.nstars[ii] + ' std = ' + lc.stds[ii].toFixed(3) + '<br>flags = ' + lc.flags[ii].toString(2) + ' (0x' + lc.flags[ii].toString(16) + ')' + '<br>color term = ' + lc.color_terms[ii].toFixed(2) + '<br>MJD = ' + lc.mjds[ii].toFixed(2));
+           custom.push('Channel = ' + lc.channels[ii] + ' FWHM = ' + lc.fwhms[ii].toFixed(2) + '<br>' + 'Nstars = ' + lc.nstars[ii] + ' std = ' + lc.stds[ii].toFixed(3) + '<br>flags = ' + lc.flags[ii].toString(2) + ' (0x' + lc.flags[ii].toString(16) + ')' + '<br>color term = ' + lc.color_terms[ii].toFixed(2) + '<br>MJD = ' + lc.mjds[ii].toFixed(2)
+                       + (lc.npoints ? '<br>averaged over ' + lc.npoints[ii] + ' points' : ''));
 
            if(lc.flags[ii] > 1) {
              opacity.push(0.1);
@@ -126,6 +141,18 @@
                         error_y: {array: lc.magerrs, type: 'data', visible: true, thickness:1, width: 0, opacity:0.3, color: lc.color},
                         mode: 'markers', type: scatter_type, name: lc.filter,
                         hovertemplate: '%{x}:<br>%{data.name} mag = %{y:.2f} &plusmn; %{error_y.array:.3f}<br>%{customdata}<extra></extra>'});
+
+         data_zp_std.push({x: lc.zp_stds, y: lc.mags, customdata: custom,
+                           marker: {size: 5, color: color, opacity: opacity},
+                           error_y: {array: lc.magerrs, type: 'data', visible: true, thickness:1, width: 0, opacity:0.3, color: lc.color},
+                           mode: 'markers', type: scatter_type, name: lc.filter,
+                           hovertemplate: '%{x}:<br>%{data.name} mag = %{y:.2f} &plusmn; %{error_y.array:.3f}<br>%{customdata}<extra></extra>'});
+
+         data_conc.push({x: lc.concentrations, y: lc.mags, customdata: custom,
+                         marker: {size: 5, color: color, opacity: opacity},
+                         error_y: {array: lc.magerrs, type: 'data', visible: true, thickness:1, width: 0, opacity:0.3, color: lc.color},
+                         mode: 'markers', type: scatter_type, name: lc.filter,
+                         hovertemplate: '%{x}:<br>%{data.name} mag = %{y:.2f} &plusmn; %{error_y.array:.3f}<br>%{customdata}<extra></extra>'});
        }
 
        /* Plotly.newPlot('lcDiv', data, layout, config); */
@@ -135,6 +162,8 @@
        if(detailed) {
          Plotly.react('fwhmDiv', data_fwhm, layout_fwhm);
          Plotly.react('stdDiv', data_std, layout_std);
+         Plotly.react('zpStdDiv', data_zp_std, layout_zp_std);
+         Plotly.react('concDiv', data_conc, layout_conc);
        }
      }
     </script>
@@ -164,7 +193,7 @@
     <input type="text" class="form-control" id="coords" name="coords" {% if coords %}value="{{ coords }}"{% endif %} placeholder="Coordinates or SIMBAD object name" aria-label="Coordinates" aria-describedby="addon-coords">
     <span class="input-group-text" id="addon-sr">Radius:</span>
     <input type="text" class="form-control" name="sr_value" placeholder="Radius" {% if sr_value %}value="{{ sr_value }}"{% else %}value="15"{% endif %} aria-label="Radius" aria-describedby="addon-sr">
-    <select class="form-select" name="sr_units" title="Units" aria-label="Units">
+    <select class="form-select" name="sr_units" title="Units" aria-label="Units" style="max-width:10rem;">
       <option value="arcsec" {% if sr_units == 'arcsec' %}selected{% endif %}>Arcsec</option>
       <option value="arcmin" {% if sr_units == 'arcmin' %}selected{% endif %}>Arcmin</option>
       <option value="deg" {% if sr_units == 'deg' %}selected{% endif %}>Deg</option>
@@ -173,43 +202,44 @@
 
   <div class="input-group mb-3">
     <span class="input-group-text" id="addon-channel">Channel:</span>
-    <select class="form-select" name="channel" title="Telescope channel" aria-label="Channel" aria-describedby="addon-channel">
+    <select class="form-select" name="channel" title="Telescope channel" aria-label="Channel" aria-describedby="addon-channel" style="max-width:10rem;">
       <option value="all">All</option>
       {% for vchannel in channels %}
         <option value="{{ vchannel.channel }}" {% if vchannel.channel == channel %}selected{% endif %}>{{ vchannel.channel }}</option>
       {% endfor %}
     </select>
 
-    <span class="input-group-text" id="addon-filter">Filter:</span>
-    <select class="form-select" name="filter" title="Telescope filter" aria-label="Filter" aria-describedby="addon-filter">
-      <option value="all">All</option>
-      {% for vfilter in filters %}
-        <option value="{{ vfilter.filter }}" {% if vfilter.filter == filter %}selected{% endif %}>{{ vfilter.filter }}</option>
-      {% endfor %}
-    </select>
+    <!-- Nights -->
+    <input type="text" class="form-control" name="night1" placeholder="YYYY_MM_DD" {% if night1 %}value="{{ night1 }}"{% endif %} aria-label="Night" aria-describedby="addon-night1">
+    <span class="input-group-text">&le; Night &le;</span>
+    <input type="text" class="form-control" name="night2" placeholder="YYYY_MM_DD" {% if night2 %}value="{{ night2 }}"{% endif %} aria-label="Night" aria-describedby="addon-night2">
+
+    <!-- Max error -->
+    <span class="input-group-text" id="addon-magerr">Max error:</span>
+    <input type="text" class="form-control" name="magerr" placeholder="Any" {% if magerr %}value="{{ magerr }}"{% endif %} aria-label="Max error" aria-describedby="addon-magerr" title="Keep only the measurements with the magnitude error below this value" style="max-width:7rem;">
   </div>
 
   <div class="row mb-3 align-items-center">
-    <!-- Nights -->
-    <div class="col-sm mb-2">
-      <div class="input-group">
-        <input type="text" class="form-control" name="night1" placeholder="YYYY_MM_DD" {% if night1 %}value="{{ night1 }}"{% endif %} aria-label="Night" aria-describedby="addon-night1">
-        <span class="input-group-text">&le; Night &le;</span>
-        <input type="text" class="form-control" name="night2" placeholder="YYYY_MM_DD" {% if night2 %}value="{{ night2 }}"{% endif %} aria-label="Night" aria-describedby="addon-night2">
-      </div>
-    </div>
-
     <div class="col-sm mb-2">
       <div class="d-flex align-items-center flex-wrap gap-2">
-        <div class="form-check form-check-inline m-0">
+        <div class="form-check form-check-inline m-0 me-4">
           <input class="form-check-input" type="checkbox" id="nofiltering" name="nofiltering" {% if nofiltering %}checked{% endif %}>
           <label class="form-check-label" for="nofiltering">Disable quality cuts</label>
         </div>
-        <div class="form-check form-check-inline m-0">
+        <div class="form-check form-check-inline m-0 me-4">
           <input class="form-check-input" type="checkbox" id="detailed" name="detailed" {% if detailed %}checked{% endif %}>
           <label class="form-check-label" for="detailed">Debug</label>
         </div>
-        <div class="input-group" style="width:auto;">
+        <div class="form-check form-check-inline m-0 me-4">
+          <input class="form-check-input" type="checkbox" id="average" name="average" {% if average %}checked{% endif %}>
+          <label class="form-check-label" for="average" title="Average the consecutive exposures acquired in a row, improving the accuracy">Average close points</label>
+        </div>
+        <div class="input-group me-4" style="width:auto;">
+          <span class="input-group-text" id="addon-average-window">within</span>
+          <input type="text" class="form-control" name="average_window" placeholder="120" {% if average_window %}value="{{ average_window }}"{% endif %} aria-label="Averaging window" aria-describedby="addon-average-window" title="Maximal gap between the measurements to be averaged together, in seconds" style="max-width:6rem;">
+          <span class="input-group-text">s</span>
+        </div>
+        <div class="input-group me-4" style="width:auto;">
           <span class="input-group-text" id="addon-bv">B-V:</span>
           <input type="text" class="form-control" name="bv_forced" placeholder="Auto" {% if bv_forced %}value="{{ bv_forced }}"{% endif %} aria-label="B-V" aria-describedby="addon-bv" title="B-V color for color term reduction" style="max-width:8rem;">
         </div>
@@ -247,6 +277,14 @@
         </div>
 
         <div id="stdDiv" class="col-6" style="height:400px">
+        </div>
+      </div>
+
+      <div class="row">
+        <div id="zpStdDiv" class="col-6" style="height:400px">
+        </div>
+
+        <div id="concDiv" class="col-6" style="height:400px">
         </div>
       </div>
     {% endif %}

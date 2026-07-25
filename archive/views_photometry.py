@@ -40,10 +40,6 @@ def radectoxieta(ra, dec, ra0=0, dec0=0):
 def get_lc(request):
     lc = Photometry.objects.order_by('time')
 
-    night = request.GET.get('night')
-    if night and night != 'all':
-        lc = lc.filter(night=night)
-
     night1 = request.GET.get('night1')
     if night1:
         lc = lc.filter(time__gte=get_time_from_night(night1))
@@ -57,11 +53,7 @@ def get_lc(request):
 
     channel = request.GET.get('channel')
     if channel and channel != 'all':
-        lc = lc.filter(channel=channek)
-
-    fname = request.GET.get('filter')
-    if fname and fname != 'all':
-        lc = lc.filter(filter=fname)
+        lc = lc.filter(channel=channel)
 
     magerr = request.GET.get('magerr')
     if magerr:
@@ -90,6 +82,107 @@ def filter_lc(mag, cbv, bv=None):
         bv = get_bv(mag, cbv)
 
     return mag + bv*cbv
+
+# Default half-width of the clump of consecutive exposures, in seconds. The
+# survey acquires several (typically three) 20 s exposures in a row before
+# repointing, so points inside a clump are ~20 s apart (~40 s if a frame is
+# missing) while different clumps are separated by at least ~15 minutes.
+AVERAGE_WINDOW = 120.0
+
+# A group is additionally not allowed to span more than this many times the
+# window, so that a long continuous sequence of exposures (e.g. a GRB
+# follow-up) is binned instead of being collapsed into a single point.
+AVERAGE_MAX_SPAN_FACTOR = 3
+
+
+def group_close_measurements(times, keys, window=AVERAGE_WINDOW):
+    """Assign a group id to measurements that are close in time.
+
+    Measurements sharing the same `key` (channel and filter) and separated by
+    no more than `window` seconds from the previous one belong to the same
+    group. Grouping is done per key, so simultaneous exposures from different
+    channels do not interfere with each other."""
+    groups = np.full(len(times), -1, dtype=int)
+    gid = 0
+
+    for key in set(keys):
+        sel = np.where(keys == key)[0]
+        sel = sel[np.argsort(times[sel])]
+
+        start = None
+        prev = None
+
+        for i in sel:
+            if prev is not None:
+                gap = (times[i] - prev).total_seconds()
+                span = (times[i] - start).total_seconds()
+                if gap > window or span > AVERAGE_MAX_SPAN_FACTOR*window:
+                    gid += 1
+                    start = times[i]
+            else:
+                start = times[i]
+
+            groups[i] = gid
+            prev = times[i]
+
+        gid += 1
+
+    return groups
+
+
+def average_lc(data, window=AVERAGE_WINDOW):
+    """Average measurements clustered in time, improving the accuracy.
+
+    Magnitudes within a group are combined with an inverse-variance weighted
+    mean, so the uncertainty of a group of N similar points shrinks roughly as
+    sqrt(N). Flags are OR-ed together, the remaining columns are averaged, and
+    `npoints` reports how many measurements went into each result."""
+    keys = np.array(
+        ['%s_%s' % (c, f) for c, f in zip(data['channels'], data['filters'])]
+    )
+    groups = group_close_measurements(data['times'], keys, window=window)
+
+    result = {_: [] for _ in data}
+    result['npoints'] = []
+
+    for gid in sorted(set(groups)):
+        idx = groups == gid
+        n = np.sum(idx)
+
+        mag = data['mags'][idx]
+        magerr = data['magerrs'][idx]
+
+        # Inverse-variance weights, falling back to equal ones if the errors
+        # are missing or degenerate
+        with np.errstate(divide='ignore', invalid='ignore'):
+            weights = 1.0/magerr**2
+        if not np.all(np.isfinite(weights)) or np.sum(weights) <= 0:
+            weights = np.ones_like(mag)
+
+        result['mags'].append(np.sum(weights*mag)/np.sum(weights))
+        result['magerrs'].append(np.sqrt(1.0/np.sum(weights)))
+
+        # Mean time of the group
+        mjd = data['mjds'][idx]
+        result['mjds'].append(np.mean(mjd))
+        result['times'].append(Time(np.mean(mjd), format='mjd').datetime)
+
+        # Any problem with a constituent frame marks the average. Kept as float
+        # to match the type of the non-averaged points.
+        gflags = np.nan_to_num(np.asarray(data['flags'][idx], dtype=float)).astype(int)
+        result['flags'].append(float(np.bitwise_or.reduce(gflags)))
+
+        # Channel and filter are constant inside a group by construction
+        result['channels'].append(data['channels'][idx][0])
+        result['filters'].append(data['filters'][idx][0])
+
+        for _ in ['ras', 'decs', 'fwhms', 'color_terms', 'stds', 'nstars', 'zp_stds', 'concentrations']:
+            result[_].append(np.mean(data[_][idx]))
+
+        result['npoints'].append(int(n))
+
+    return {_: np.array(result[_]) for _ in result}
+
 
 def get_bv(mag, cbv):
     idx = np.isfinite(mag)
@@ -127,6 +220,11 @@ def lc(request, mode="jpg", size=800):
 
         stds = np.array([_.std for _ in lc])
         nstars = np.array([_.nstars for _ in lc])
+
+        # Diagnostics shown in the debug mode. Cast to float so that missing
+        # values become NaNs instead of breaking the arrays.
+        zp_stds = np.array([_.zp_std for _ in lc], dtype=float)
+        concentrations = np.array([_.concentration for _ in lc], dtype=float)
     else:
         time0 = datetime.datetime(2018, 1, 1)
 
@@ -145,6 +243,9 @@ def lc(request, mode="jpg", size=800):
 
         stds = np.random.normal(0.8, 0.05, size=len(times))
         nstars = np.repeat(1000, len(times))
+
+        zp_stds = np.random.normal(0.1, 0.02, size=len(times))
+        concentrations = np.random.normal(0.5, 0.05, size=len(times))
 
     mjds = Time(times).mjd if len(times) else []
 
@@ -184,6 +285,46 @@ def lc(request, mode="jpg", size=800):
         bv = get_bv(mags[idx0], color_terms[idx0])
     mags = filter_lc(mags, color_terms, bv)
 
+    # Optionally average the measurements clustered in time (the survey takes
+    # several consecutive exposures per channel before repointing). Averaging
+    # is applied to the points surviving the quality cuts above.
+    averaging = bool(request.GET.get('average'))
+    try:
+        average_window = float(request.GET.get('average_window') or AVERAGE_WINDOW)
+    except ValueError:
+        average_window = AVERAGE_WINDOW
+
+    npoints = None
+
+    if averaging and np.sum(idx0) > 0:
+        data = average_lc(
+            {
+                'times': times[idx0], 'mjds': np.asarray(mjds)[idx0],
+                'channels': channels[idx0], 'filters': filters[idx0],
+                'ras': ras[idx0], 'decs': decs[idx0],
+                'mags': mags[idx0], 'magerrs': magerrs[idx0],
+                'flags': flags[idx0], 'fwhms': fwhms[idx0],
+                'color_terms': color_terms[idx0],
+                'stds': stds[idx0], 'nstars': nstars[idx0],
+                'zp_stds': zp_stds[idx0], 'concentrations': concentrations[idx0],
+            },
+            window=average_window,
+        )
+
+        times, mjds = data['times'], data['mjds']
+        channels, filters = data['channels'], data['filters']
+        ras, decs = data['ras'], data['decs']
+        mags, magerrs = data['mags'], data['magerrs']
+        flags, fwhms = data['flags'], data['fwhms']
+        color_terms, stds, nstars = data['color_terms'], data['stds'], data['nstars']
+        zp_stds, concentrations = data['zp_stds'], data['concentrations']
+        npoints = data['npoints']
+
+        # Quality cuts are already applied, and the colors have to follow the
+        # (possibly re-ordered) averaged points
+        idx0 = np.ones_like(mags, dtype=bool)
+        cols = np.array([{'B':'blue', 'V':'green', 'R':'red', 'I':'orange', 'z':'magenta'}.get(_, 'black') for _ in filters])
+
     context = {}
 
     context['ra'] = ra
@@ -197,6 +338,9 @@ def lc(request, mode="jpg", size=800):
         title = ''
 
     title += '%.4f %.3f %.3f - %d pts - mean=%.2f std=%.2f B-V=%.2f' % (ra, dec, sr, len(mags[idx0]), np.mean(mags[idx0]), np.std(mags[idx0]), bv)
+
+    if averaging:
+        title += ' - averaged over %.0f s' % average_window
 
     xi,eta = radectoxieta(ras, decs, ra, dec)
     xi *= 3600
@@ -244,7 +388,9 @@ def lc(request, mode="jpg", size=800):
                         'times': times_idx, 'mjds': list(mjds[idx]), 'xi': list(xi[idx]), 'eta': list(eta[idx]),
                         'mags': list(mags[idx]), 'magerrs': list(magerrs[idx]), 'flags': list(flags[idx]),
                         'fwhms': list(fwhms[idx]), 'channels': list(channels[idx]), 'color_terms': list(color_terms[idx]),
-                        'stds': list(stds[idx]), 'nstars': list(nstars[idx])})
+                        'stds': list(stds[idx]), 'nstars': list(nstars[idx]),
+                        'zp_stds': list(zp_stds[idx]), 'concentrations': list(concentrations[idx]),
+                        'npoints': [int(_) for _ in npoints[idx]] if npoints is not None else None})
 
         data = {'name': name, 'title': title, 'ra': ra, 'dec': dec, 'sr': sr, 'lcs': lcs}
 
@@ -255,10 +401,12 @@ def lc(request, mode="jpg", size=800):
 
         response['Content-Disposition'] = 'attachment; filename=lc_full_%s_%s_%s.txt' % (ra, dec, sr)
 
-        print('# Date Time MJD Channel Filter Mag Magerr Flags Std Nstars FWHM ColorTerm', file=response)
+        print('# Date Time MJD Channel Filter Mag Magerr Flags Std Nstars FWHM ColorTerm'
+              + (' Npoints' if npoints is not None else ''), file=response)
 
         for _ in range(len(times)):
-            print(times[_], mjds[_], channels[_], filters[_], mags[_], magerrs[_], flags[_], stds[_], nstars[_], fwhms[_], color_terms[_], file=response)
+            print(times[_], mjds[_], channels[_], filters[_], mags[_], magerrs[_], flags[_], stds[_], nstars[_], fwhms[_], color_terms[_],
+                  *([npoints[_]] if npoints is not None else []), file=response)
 
         return response
 
