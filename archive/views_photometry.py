@@ -184,6 +184,22 @@ def average_lc(data, window=AVERAGE_WINDOW):
     return {_: np.array(result[_]) for _ in result}
 
 
+def quality_cuts(flags, stds, fwhms):
+    """Points passing the standard quality cuts.
+
+    Rejects the flagged measurements and then iteratively clips the frames
+    with unusually large zero point scatter or seeing."""
+    idx = np.asarray(flags) < 2
+
+    for values in [np.asarray(stds), np.asarray(fwhms)]:
+        for _ in range(3):
+            if not np.sum(idx):
+                return idx
+            idx &= values < np.median(values[idx]) + 3.0*mad_std(values[idx])
+
+    return idx
+
+
 def get_bv(mag, cbv):
     idx = np.isfinite(mag)
 
@@ -201,7 +217,74 @@ def get_bv(mag, cbv):
 
         return -C[1]
 
+# Everything stored for a measurement, dumped by the full text export
+FULL_COLUMNS = [
+    'time', 'channel', 'ra', 'dec', 'mag', 'magerr', 'x', 'y', 'fwhm',
+    'flags', 'cat', 'color_term', 'crowding', 'flux_radius', 'concentration',
+    'centroid_offset', 'std', 'zp_std', 'nstars', 'final_frac',
+]
+
+FULL_HEADER = ('# Date Time MJD Channel RA Dec Mag Magerr X Y FWHM Flags Cat'
+               ' ColorTerm Crowding FluxRadius Concentration CentroidOffset'
+               ' Std ZpStd Nstars FinalFrac MagCalib')
+
+
+def lc_full_text(request):
+    """Dump every measurement matching the query, with all the stored columns.
+
+    The values are given exactly as they are in the database: no color term
+    correction, no quality cuts and no averaging, so that the export may be
+    used as a starting point for an independent analysis. Only the search
+    constraints themselves (position, nights, channel, maximal error) are
+    applied."""
+    lc = get_lc(request)
+
+    ra = float(request.GET.get('ra'))
+    dec = float(request.GET.get('dec'))
+    sr = float(request.GET.get('sr', 0.01))
+
+    rows = list(lc.values_list(*FULL_COLUMNS))
+    mjds = Time([_[0] for _ in rows]).mjd if rows else []
+
+    # Color calibrated magnitude, appended as the last column for convenience.
+    # The B-V is the one used for the displayed light curve, i.e. either forced
+    # through the form or recovered from the points passing the quality cuts.
+    def column(name):
+        return np.array([_[FULL_COLUMNS.index(name)] for _ in rows], dtype=float)
+
+    bv = 0.0
+    mags_calib = []
+
+    if rows:
+        mags, color_terms = column('mag'), column('color_term')
+
+        if request.GET.get('bv_forced'):
+            bv = float(request.GET.get('bv_forced'))
+        else:
+            idx = quality_cuts(column('flags'), column('std'), column('fwhm'))
+            bv = get_bv(mags[idx], color_terms[idx]) if np.sum(idx) else 0.0
+
+        mags_calib = filter_lc(mags, color_terms, bv)
+
+    response = HttpResponse(content_type='text/plain')
+    response['Content-Disposition'] = 'attachment; filename=lc_full_%s_%s_%s.txt' % (ra, dec, sr)
+
+    print('# MagCalib = Mag + (B-V)*ColorTerm with B-V = %.4f' % bv, file=response)
+    print(FULL_HEADER, file=response)
+
+    for i, row in enumerate(rows):
+        # Keep the columns parseable when something is missing in the database
+        values = ['nan' if _ is None else _ for _ in row[1:]]
+        print(row[0], mjds[i], *values, mags_calib[i], file=response)
+
+    return response
+
+
 def lc(request, mode="jpg", size=800):
+    if mode == 'text':
+        # Raw dump, bypassing the color term correction and the cuts below
+        return lc_full_text(request)
+
     if True:
         lc = get_lc(request)
 
@@ -267,17 +350,8 @@ def lc(request, mode="jpg", size=800):
 
     # Quality cuts
     idx0 = np.ones_like(mags, dtype=bool)
-    if filtering:
-        idx0 &= flags < 2
-
-        for _ in range(3):
-            idx0 &= stds < np.median(stds[idx0]) + 3.0*mad_std(stds[idx0])
-
-        for _ in range(3):
-            idx0 &= fwhms < np.median(fwhms[idx0]) + 3.0*mad_std(fwhms[idx0])
-
-        # for _ in range(3):
-        #     idx0 &= color_terms < np.median(color_terms[idx0]) + 3.0*mad_std(color_terms[idx0])
+    if filtering and len(mags):
+        idx0 = quality_cuts(flags, stds, fwhms)
 
     if bv_forced:
         bv = float(bv_forced)
@@ -396,25 +470,14 @@ def lc(request, mode="jpg", size=800):
 
         return HttpResponse(json.dumps(data, default=str), content_type="application/json")
 
-    elif mode == 'text':
-        response = HttpResponse(request, content_type='text/plain')
-
-        response['Content-Disposition'] = 'attachment; filename=lc_full_%s_%s_%s.txt' % (ra, dec, sr)
-
-        print('# Date Time MJD Channel Filter Mag Magerr Flags Std Nstars FWHM ColorTerm'
-              + (' Npoints' if npoints is not None else ''), file=response)
-
-        for _ in range(len(times)):
-            print(times[_], mjds[_], channels[_], filters[_], mags[_], magerrs[_], flags[_], stds[_], nstars[_], fwhms[_], color_terms[_],
-                  *([npoints[_]] if npoints is not None else []), file=response)
-
-        return response
-
     elif mode == 'mjd':
-        response = HttpResponse(request, content_type='text/plain')
+        # Reduced data, exactly as filtered, corrected and displayed
+        response = HttpResponse(content_type='text/plain')
 
         response['Content-Disposition'] = 'attachment; filename=lc_mjd_%s_%s_%s.txt' % (ra, dec, sr)
 
+        # Deliberately kept to three columns for compatibility with the
+        # legacy software consuming this export
         print('# MJD Mag Magerr', file=response)
 
         idx = idx0

@@ -291,9 +291,9 @@
 
     {% if lc_text %}
       <div>
-        <a href="{{ lc_text|safe }}">Download full data</a>
+        <a href="{{ lc_text|safe }}" title="All the matching measurements with all the stored columns, as they are in the database - no color term correction, no quality cuts and no averaging">Download full data</a>
         -
-        <a href="{{ lc_mjd|safe }}">Short and filtered</a>
+        <a href="{{ lc_mjd|safe }}" title="MJD, magnitude and its error for the points as they are filtered, corrected and displayed above">Short and filtered</a>
       </div>
     {% endif %}
 
