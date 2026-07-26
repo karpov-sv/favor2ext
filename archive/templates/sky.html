@@ -1,0 +1,72 @@
+{% extends "template.html" %}
+
+{% block ptitle %}Sky View : Mini-MegaTORTORA Sky Survey{% endblock %}
+{% block title %}Sky View from Mini-MegaTORTORA{% endblock %}
+
+{% block head %}
+  <script type="text/javascript" src="https://aladin.cds.unistra.fr/AladinLite/api/v3/latest/aladin.js" charset="utf-8"></script>
+  <style>
+   .sky-view {
+     height: calc(100vh - 11rem);
+     min-height: 520px;
+   }
+
+   #aladin-lite-div {
+     height: 100%;
+     width: 100%;
+   }
+  </style>
+{% endblock %}
+
+{% block content %}
+  {{ hips_surveys|json_script:"hips-surveys" }}
+  {{ default_survey|json_script:"default-survey" }}
+
+  <div class="sky-view">
+    <div id="aladin-lite-div"></div>
+  </div>
+
+  <script type="text/javascript">
+   const hipsSurveys = JSON.parse(document.getElementById('hips-surveys').textContent);
+   const defaultSurvey = JSON.parse(document.getElementById('default-survey').textContent);
+   const hipsList = hipsSurveys.map((survey) => ({
+     id: survey.id,
+     name: survey.name,
+     url: survey.url,
+     cooFrame: 'equatorial',
+   }));
+
+   A.init.then(() => {
+     A.aladin('#aladin-lite-div', {
+       /* Aladin loads a survey by its URL; an unknown identifier falls back to DSS */
+       survey: defaultSurvey.url,
+       hipsList: hipsList,
+       mode: 'light',
+       fov: {{ initial_fov }},
+       target: '{{ initial_ra }} {{ initial_dec }}',
+       projection: 'SIN',
+       cooFrame: 'equatorial',
+       showCooGrid: false,
+       showCooGridControl: true,
+       showLayersControl: true,
+       showSettingsControl: true,
+       showSimbadPointerControl: true,
+     });
+   });
+  </script>
+
+  <div class="mt-2">
+    <p>
+      The page shows the all-sky mosaic constructed by co-adding and mosaicking the images from the nine
+      Mini-MegaTORTORA channels acquired in the wide-field survey mode. It is stored in the
+      <a href="https://aladin.cds.unistra.fr/hips/">Hierarchical Progressive Survey</a> (HiPS) format,
+      generated with Hipsgen, and its tiles are available in both PNG and FITS.
+    </p>
+    <p>
+      The mosaic is served from
+      {% for h in hips_surveys %}<a href="{{ h.url }}">{{ h.url }}</a>{% endfor %},
+      and this address may be used to load it directly into Aladin or any other HiPS aware software.
+    </p>
+  </div>
+
+{% endblock %}

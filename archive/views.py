@@ -10,11 +10,16 @@ import datetime, re
 from urllib.parse import urlencode
 
 
+from django.contrib.auth.decorators import permission_required
+
 from .models import Images
 from .utils import redirect_get, db_query
 
 # Favor2ext modules
 from favor2.resolve import resolve
+
+# All-sky mosaic co-added from the survey frames, in HiPS format
+HIPS_URL = 'http://survey.favor2.info/favor2/hips/'
 
 # @cache_page(3600)
 def index(request):
@@ -23,6 +28,29 @@ def index(request):
     context['nights'] = db_query('select min(night),max(night),count(*) from images', ())
 
     return TemplateResponse(request, 'index.html', context=context)
+
+
+def sky_view(request):
+    # Aladin resolves a survey by its URL - a custom identifier it does not know
+    # fails to load and silently falls back to the default DSS layer
+    hips_surveys = [
+        {
+            'id': HIPS_URL,
+            'name': 'Mini-MegaTORTORA Sky Survey',
+            'url': HIPS_URL,
+        },
+    ]
+
+    context = {
+        'hips_surveys': hips_surveys,
+        'default_survey': hips_surveys[0],
+        # Initial view as declared in the HiPS properties
+        'initial_ra': 67.11864,
+        'initial_dec': -12.0,
+        'initial_fov': 2.25,
+    }
+
+    return TemplateResponse(request, 'sky.html', context=context)
 
 # @cache_page(3600)
 #@csrf_protect

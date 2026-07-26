@@ -69,6 +69,9 @@
             </li>
           {% endif %}
           <li class="nav-item">
+            <a class="nav-link" href="{% url 'sky_view' %}">Sky View</a>
+          </li>
+          <li class="nav-item">
             <a class="nav-link" href="{% url 'search_photometry' %}">Photometry</a>
           </li>
           {% if perms.auth.can_view_images %}

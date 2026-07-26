@@ -22,6 +22,9 @@ urlpatterns = [
     # Nights
     re_path(r'^nights/?$', views_images.images_nights, name='nights'),
 
+    # Sky view
+    re_path(r'^sky/?$', views.sky_view, name='sky_view'),
+
     # Archive statistics
     re_path(r'^stats/?$', views_stats.stats, name='stats'),
     re_path(r'^stats/json$', views_stats.stats_json, name='stats_json'),
