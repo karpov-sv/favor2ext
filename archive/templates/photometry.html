@@ -231,7 +231,10 @@
           <label class="form-check-label" for="detailed">Debug</label>
         </div>
         <div class="form-check form-check-inline m-0 me-4">
-          <input class="form-check-input" type="checkbox" id="average" name="average" {% if average %}checked{% endif %}>
+          <!-- Averaging is on by default. The hidden field is always submitted, so that
+               unchecking the box is distinguishable from a form that was never submitted. -->
+          <input type="hidden" name="average" value="">
+          <input class="form-check-input" type="checkbox" id="average" name="average" value="on" {% if average or 'average' not in request.GET %}checked{% endif %}>
           <label class="form-check-label" for="average" title="Average the consecutive exposures acquired in a row, improving the accuracy">Average close points</label>
         </div>
         <div class="input-group me-4" style="width:auto;">
@@ -323,7 +326,7 @@
   </p>
 </div>
 
-<div class="collapse {% if not lc %}show{% else %}hide{% endif %} mb-4" id="helpBlock">
+<div class="collapse {% if not lc %}show{% endif %} mb-4" id="helpBlock">
   <h6>How the data are measured</h6>
   <p>
     The archive contains <b>forced aperture photometry</b> of the wide-field survey frames acquired in
@@ -351,6 +354,15 @@
     <code>Mag + (B&minus;V) &times; ColorTerm</code>. This removes most of the frame-to-frame scatter
     caused by varying atmospheric and instrumental transmission. The fitted value is shown in the plot
     title and may be overridden with the <i>B-V</i> field.
+  </p>
+  <p>
+    A single measurement does not get more accurate than roughly <b>0.02 mag</b> however bright the star
+    is, and this noise floor is instrumental rather than photon-limited. With an angular resolution of
+    about 16 arcsec per pixel the stellar images are strongly undersampled, so a noticeable part of the
+    flux depends on where exactly inside a pixel the star happens to fall, through the <b>sub-pixel
+    variations of the detector sensitivity</b>. Since the pointing differs slightly from exposure to
+    exposure, this error is nearly independent between the consecutive frames, which is why averaging
+    the close points does reduce it.
   </p>
 
   <h6>What filtering is applied</h6>
