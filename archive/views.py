@@ -21,6 +21,35 @@ from favor2.resolve import resolve
 # All-sky mosaic co-added from the survey frames, in HiPS format
 HIPS_URL = 'http://survey.favor2.info/favor2/hips/'
 
+# CDS service rendering a cutout of any HiPS into a plain image
+HIPS2FITS_URL = 'https://alasky.cds.unistra.fr/hips-image-services/hips2fits'
+
+PREVIEW_FOV = 15.0/60  # Field of view of the position previews, in degrees
+PREVIEW_SIZE = 200     # Requested size of the previews, in pixels
+
+
+def hips2fits_url(hips, ra, dec, fov=PREVIEW_FOV, size=PREVIEW_SIZE):
+    """URL of a rendered cutout of a HiPS around the given position."""
+    return HIPS2FITS_URL + '?' + urlencode({
+        'hips': hips,
+        'ra': ra, 'dec': dec, 'fov': fov,
+        'width': size, 'height': size,
+        'projection': 'TAN', 'coordsys': 'icrs', 'format': 'png',
+        'stretch': 'linear', 'min_cut': '2.5%', 'max_cut': '99.5%', 'cmap': 'Blues_r',
+    })
+
+
+def position_previews(ra, dec):
+    """Small images of the sky around the position, to assess its crowding.
+
+    The Mini-MegaTORTORA mosaic shows what the survey itself sees, where a
+    pixel is about 13 arcsec, while the deeper and sharper DSS reveals the
+    neighbours actually blended into that."""
+    return [
+        {'name': 'Mini-MegaTORTORA', 'url': hips2fits_url(HIPS_URL, ra, dec)},
+        # {'name': 'DSS2 color', 'url': hips2fits_url('CDS/P/DSS2/color', ra, dec)},
+    ]
+
 # @cache_page(3600)
 def index(request):
     context = {}
@@ -41,13 +70,24 @@ def sky_view(request):
         },
     ]
 
+    # Initial view as declared in the HiPS properties, unless a position is requested
+    try:
+        ra = float(request.GET.get('ra'))
+        dec = float(request.GET.get('dec'))
+    except (TypeError, ValueError):
+        ra, dec = 67.11864, -12.0
+
+    try:
+        fov = float(request.GET.get('fov'))
+    except (TypeError, ValueError):
+        fov = 2.25
+
     context = {
         'hips_surveys': hips_surveys,
         'default_survey': hips_surveys[0],
-        # Initial view as declared in the HiPS properties
-        'initial_ra': 67.11864,
-        'initial_dec': -12.0,
-        'initial_fov': 2.25,
+        'initial_ra': ra,
+        'initial_dec': dec,
+        'initial_fov': fov,
     }
 
     return TemplateResponse(request, 'sky.html', context=context)
@@ -106,6 +146,9 @@ def search(request, mode='images'):
                 context['lc_json'] = reverse('photometry_json') + '?' + urlencode(params)
                 context['lc_text'] = reverse('photometry_text') + '?' + urlencode(params)
                 context['lc_mjd'] = reverse('photometry_mjd') + '?' + urlencode(params)
+
+                context['previews'] = position_previews(ra, dec)
+                context['preview_fov'] = PREVIEW_FOV*60  # arcmin, for the caption
 
             elif mode == 'images':
                 # Search full images
