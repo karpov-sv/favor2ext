@@ -58,6 +58,7 @@ urlpatterns = [
     re_path(r'^photometry/json$', views_photometry.lc, {'mode': 'json'}, name='photometry_json'),
     re_path(r'^photometry/text$', views_photometry.lc, {'mode': 'text'}, name='photometry_text'),
     re_path(r'^photometry/mjd$', views_photometry.lc, {'mode': 'mjd'}, name='photometry_mjd'),
+    re_path(r'^photometry/period$', views_photometry.period, name='photometry_period'),
 
     # Search
     re_path(r'^search/?$', views.search, name='search'),

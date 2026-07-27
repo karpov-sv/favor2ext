@@ -341,6 +341,14 @@
          Plotly.newPlot('concDiv', [], layout_conc, config);
        }
 
+       /* Period search and folding controls */
+       $('#searchPeriod').on('click', searchPeriod);
+       $('#foldCheck, #twoCycles').on('change', replotLightCurve);
+       $('#periodInput, #epochInput').on('change', replotLightCurve);
+
+       $('#periodHalf').on('click', function() { scalePeriod(0.5); });
+       $('#periodDouble').on('click', function() { scalePeriod(2); });
+
        Plotly.d3.json('{{ lc_json|safe }}', function(error, data){
          if (error) {
            failPlaceholder(lcPlaceholder, 'Could not load the light curve data.');
@@ -359,6 +367,182 @@
        });
      });
 
+     /* Hover text of a single measurement */
+     function pointLabel(lc, ii) {
+       return 'Channel = ' + lc.channels[ii] + ' FWHM = ' + lc.fwhms[ii].toFixed(2) + '<br>' + 'Nstars = ' + lc.nstars[ii] + ' std = ' + lc.stds[ii].toFixed(3) + '<br>flags = ' + lc.flags[ii].toString(2) + ' (0x' + lc.flags[ii].toString(16) + ')' + '<br>color term = ' + lc.color_terms[ii].toFixed(2) + '<br>MJD = ' + lc.mjds[ii].toFixed(2)
+              + (lc.npoints ? '<br>averaged over ' + lc.npoints[ii] + ' points' : '');
+     }
+
+     /* Folding needs no server at all - the browser already has the times of
+        every point, so the phase is computed right here. */
+     function foldingPeriod() {
+       var p = parseFloat($('#periodInput').val());
+       return ($('#foldCheck').is(':checked') && isFinite(p) && p > 0) ? p : null;
+     }
+
+     function foldingEpoch() {
+       var t = parseFloat($('#epochInput').val());
+       return isFinite(t) ? t : 0;
+     }
+
+     /* One light curve as a Plotly trace, either against time or against phase.
+        In the folded view the points are repeated in the next cycle, which is
+        what makes a minimum at the edge readable. */
+     function lcTrace(lc, custom, color, opacity, scatter_type) {
+       var period = foldingPeriod();
+       var x, y, err, cu, co, op;
+
+       if (period === null) {
+         x = lc.times; y = lc.mags; err = lc.magerrs;
+         cu = custom; co = color; op = opacity;
+       } else {
+         var epoch = foldingEpoch();
+         var cycles = $('#twoCycles').is(':checked') ? 2 : 1;
+
+         x = []; y = []; err = []; cu = []; co = []; op = [];
+
+         for (var c = 0; c < cycles; c++) {
+           for (var i = 0; i < lc.mjds.length; i++) {
+             var phase = ((lc.mjds[i] - epoch)/period) % 1;
+             if (phase < 0)
+               phase += 1;
+
+             x.push(phase + c);
+             y.push(lc.mags[i]);
+             err.push(lc.magerrs[i]);
+             cu.push(custom[i]);
+             co.push(color[i]);
+             op.push(opacity[i]);
+           }
+         }
+       }
+
+       return {
+         x: x, y: y, customdata: cu,
+         marker: {size: 5, color: co, opacity: op},
+         error_y: {array: err, type: 'data', visible: true, thickness: 1, width: 0, opacity: 0.3, color: lc.color},
+         mode: 'markers', type: scatter_type, name: lc.filter,
+         hovertemplate: '%{x}:<br>%{data.name} mag = %{y:.2f} &plusmn; %{error_y.array:.3f}<br>%{customdata}<extra></extra>'
+       };
+     }
+
+     /* Halving and doubling matter in practice: the periodogram of an eclipsing
+        binary peaks at half its period, as it shows two minima per cycle */
+     function scalePeriod(factor) {
+       var p = parseFloat($('#periodInput').val());
+
+       if (isFinite(p) && p > 0) {
+         $('#periodInput').val(parseFloat((p*factor).toPrecision(8)));
+         $('#foldCheck').prop('checked', true);
+         replotLightCurve();
+       }
+     }
+
+     /* Redraw the light curve alone, keeping the diagnostic panels as they are */
+     function replotLightCurve() {
+       if (!window.lcs)
+         return;
+
+       var scatter_type = webgl_support() ? 'scattergl' : 'scatter';
+       var period = foldingPeriod();
+       var traces = [];
+
+       for (var i = 0; i < window.lcs.length; i++) {
+         var lc = window.lcs[i];
+         var opacity = [], custom = [], color = [];
+
+         for (var ii = 0; ii < lc.times.length; ii++) {
+           custom.push(pointLabel(lc, ii));
+           if (lc.flags[ii] > 1) { opacity.push(0.1); color.push('gray'); }
+           else { opacity.push(0.6); color.push(lc.color); }
+         }
+
+         traces.push(lcTrace(lc, custom, color, opacity, scatter_type));
+       }
+
+       var layout = Object.assign({}, layout_lc);
+       if (period !== null)
+         layout.xaxis = {title: 'Phase of the ' + period + ' d period', automargin: true, showline: true, zeroline: false};
+
+       Plotly.react('lcDiv', traces, layout);
+     }
+
+     /* Ask the server for a Lomb-Scargle periodogram of the very points that are
+        displayed, and show it so that a peak may simply be clicked. */
+     function searchPeriod() {
+       var div = $('#periodogramDiv');
+       var holder = loadingPlaceholder('Searching for a period...', 300);
+       div.show().empty().append(holder);
+       $('#searchPeriod').prop('disabled', true);
+
+       fetch('{{ lc_period|safe }}' + '&pmin=' + encodeURIComponent($('#pminInput').val() || ''))
+         .then(function(response) {
+           return response.json().then(function(data) {
+             if (!response.ok)
+               throw new Error(data.error || ('HTTP ' + response.status));
+             return data;
+           });
+         })
+         .then(function(data) {
+           $('#searchPeriod').prop('disabled', false);
+           div.empty();
+           plotPeriodogram(data);
+
+           if (data.peaks && data.peaks.length) {
+             $('#periodInput').val(data.peaks[0].period);
+             $('#epochInput').val(data.epoch.toFixed(5));
+             $('#foldCheck').prop('checked', true);
+             replotLightCurve();
+           }
+         })
+         .catch(function(error) {
+           $('#searchPeriod').prop('disabled', false);
+           failPlaceholder(holder, String(error.message || error));
+           console.warn(error);
+         });
+     }
+
+     function plotPeriodogram(data) {
+       var traces = [{
+         x: data.periods, y: data.power,
+         mode: 'lines', type: 'scatter', name: 'Power',
+         line: {width: 1, color: '#4c78a8'},
+         hovertemplate: 'P = %{x} d<br>power = %{y:.3f}<extra></extra>'
+       }];
+
+       /* The sampling of the survey imprints these on every periodogram, and a
+          peak sitting on one of them is most likely not a real period */
+       var shapes = (data.aliases || []).map(function(a) {
+         return {type: 'line', x0: a, x1: a, yref: 'paper', y0: 0, y1: 1,
+                 line: {color: 'red', width: 1, dash: 'dot'}};
+       });
+
+       var best = data.peaks && data.peaks.length ? data.peaks[0] : null;
+       var title = 'Lomb-Scargle periodogram of ' + data.npoints + ' points';
+       if (best)
+         title += ' - best P = ' + best.period + ' d'
+                + (best.fap !== null ? ', FAP = ' + best.fap.toExponential(1) : '');
+       if (data.truncated)
+         title += ' (grid truncated)';
+
+       Plotly.newPlot('periodogramDiv', traces, Object.assign({}, layout_global, {
+         title: {text: title},
+         xaxis: {title: 'Period, days', type: 'log', automargin: true, showline: true, zeroline: false},
+         yaxis: {title: 'Power', automargin: true, showline: true, zeroline: false, rangemode: 'tozero'},
+         shapes: shapes,
+         showlegend: false,
+       }), config);
+
+       /* Clicking a peak folds the light curve at that period */
+       document.getElementById('periodogramDiv').on('plotly_click', function(ev) {
+         if (ev.points && ev.points.length) {
+           $('#periodInput').val(ev.points[0].x);
+           $('#foldCheck').prop('checked', true);
+           replotLightCurve();
+         }
+       });
+     }
+
      function plot_lcs(title, lcs) {
        var data_lc = [];
        var data_fwhm = [];
@@ -375,8 +559,7 @@
          var color = [];
 
          for(var ii=0; ii < lc.times.length; ii++) {
-           custom.push('Channel = ' + lc.channels[ii] + ' FWHM = ' + lc.fwhms[ii].toFixed(2) + '<br>' + 'Nstars = ' + lc.nstars[ii] + ' std = ' + lc.stds[ii].toFixed(3) + '<br>flags = ' + lc.flags[ii].toString(2) + ' (0x' + lc.flags[ii].toString(16) + ')' + '<br>color term = ' + lc.color_terms[ii].toFixed(2) + '<br>MJD = ' + lc.mjds[ii].toFixed(2)
-                       + (lc.npoints ? '<br>averaged over ' + lc.npoints[ii] + ' points' : ''));
+           custom.push(pointLabel(lc, ii));
 
            if(lc.flags[ii] > 1) {
              opacity.push(0.1);
@@ -387,11 +570,7 @@
            }
          }
 
-         data_lc.push({x: lc.times, y: lc.mags, customdata: custom,
-                       marker: {size: 5, color: color, opacity: opacity},
-                       error_y: {array: lc.magerrs, type: 'data', visible: true, thickness:1, width: 0, opacity:0.3, color: lc.color},
-                       mode: 'markers', type: scatter_type, name: lc.filter,
-                       hovertemplate: '%{x}:<br>%{data.name} mag = %{y:.2f} &plusmn; %{error_y.array:.3f}<br>%{customdata}<extra></extra>'});
+         data_lc.push(lcTrace(lc, custom, color, opacity, scatter_type));
 
          data_fwhm.push({x: lc.fwhms, y: lc.mags, customdata: custom,
                          marker: {size: 5, color: color, opacity: opacity},
@@ -457,23 +636,22 @@
     <span class="input-group-text" id="addon-coords">Position:</span>
     <input type="text" class="form-control" id="coords" name="coords" {% if coords %}value="{{ coords }}"{% endif %} placeholder="Coordinates or SIMBAD object name" aria-label="Coordinates" aria-describedby="addon-coords">
     <span class="input-group-text" id="addon-sr">Radius:</span>
-    <input type="text" class="form-control" name="sr_value" placeholder="Radius" {% if sr_value %}value="{{ sr_value }}"{% else %}value="15"{% endif %} aria-label="Radius" aria-describedby="addon-sr">
-    <select class="form-select" name="sr_units" title="Units" aria-label="Units" style="max-width:10rem;">
+    <input type="text" class="form-control" name="sr_value" placeholder="Radius" {% if sr_value %}value="{{ sr_value }}"{% else %}value="15"{% endif %} aria-label="Radius" aria-describedby="addon-sr" style="max-width:8rem;">
+    <select class="form-select" name="sr_units" title="Units" aria-label="Units" style="max-width:8rem;">
       <option value="arcsec" {% if sr_units == 'arcsec' %}selected{% endif %}>Arcsec</option>
       <option value="arcmin" {% if sr_units == 'arcmin' %}selected{% endif %}>Arcmin</option>
       <option value="deg" {% if sr_units == 'deg' %}selected{% endif %}>Deg</option>
     </select>
-  </div>
-
-  <div class="input-group mb-3">
     <span class="input-group-text" id="addon-channel">Channel:</span>
-    <select class="form-select" name="channel" title="Telescope channel" aria-label="Channel" aria-describedby="addon-channel" style="max-width:10rem;">
+    <select class="form-select" name="channel" title="Telescope channel" aria-label="Channel" aria-describedby="addon-channel" style="max-width:5rem;">
       <option value="all">All</option>
       {% for vchannel in channels %}
         <option value="{{ vchannel.channel }}" {% if vchannel.channel == channel %}selected{% endif %}>{{ vchannel.channel }}</option>
       {% endfor %}
     </select>
+  </div>
 
+  <div class="input-group mb-3">
     <!-- Nights -->
     <input type="text" class="form-control" name="night1" placeholder="YYYY_MM_DD" {% if night1 %}value="{{ night1 }}"{% endif %} aria-label="Night" aria-describedby="addon-night1">
     <span class="input-group-text">&le; Night &le;</span>
@@ -482,6 +660,11 @@
     <!-- Max error -->
     <span class="input-group-text" id="addon-magerr">Max error:</span>
     <input type="text" class="form-control" name="magerr" placeholder="Any" {% if magerr %}value="{{ magerr }}"{% endif %} aria-label="Max error" aria-describedby="addon-magerr" title="Keep only the measurements with the magnitude error below this value" style="max-width:7rem;">
+
+    <!-- Magnitude sigma clipping -->
+    <span class="input-group-text" id="addon-sigma">Clip:</span>
+    <input type="text" class="form-control" name="sigma" placeholder="Off" {% if sigma %}value="{{ sigma }}"{% endif %} aria-label="Sigma clipping" aria-describedby="addon-sigma" title="Reject the measurements deviating from the median magnitude by more than this many sigma. Off by default, as it also removes the deep minima of a genuine variable." style="max-width:6rem;">
+    <span class="input-group-text">&sigma;</span>
   </div>
 
   <div class="row mb-3 align-items-center">
@@ -569,6 +752,51 @@
         <!-- <img src="{{ lc }}" class="img-fluid"> -->
       </div>
     </div>
+
+    <!-- Period search and folding -->
+    <div class="row g-4 justify-content-center align-items-center mb-4">
+      <div class="col-auto">
+        <div class="input-group input-group-sm">
+          <span class="input-group-text">Period</span>
+          <input type="text" class="form-control" id="periodInput" placeholder="days" title="Period to fold the light curve with, in days" style="max-width:9rem;">
+          <span class="input-group-text">d</span>
+          <button class="btn btn-outline-secondary" type="button" id="periodHalf" title="Halve the period">&divide;2</button>
+          <button class="btn btn-outline-secondary" type="button" id="periodDouble" title="Double the period - the search tends to find half the period of an eclipsing binary">&times;2</button>
+        </div>
+      </div>
+
+      <div class="col-auto">
+        <div class="input-group input-group-sm">
+          <span class="input-group-text">Epoch</span>
+          <input type="text" class="form-control" id="epochInput" placeholder="MJD" title="Zero phase of the folded light curve, in MJD" style="max-width:9rem;">
+        </div>
+      </div>
+
+      <div class="col-auto">
+        <div class="form-check form-check-inline m-0">
+          <input class="form-check-input" type="checkbox" id="foldCheck">
+          <label class="form-check-label" for="foldCheck">Fold</label>
+        </div>
+      </div>
+
+      <div class="col-auto">
+        <div class="form-check form-check-inline m-0">
+          <input class="form-check-input" type="checkbox" id="twoCycles" checked>
+          <label class="form-check-label" for="twoCycles" title="Repeat the points over two cycles, so that a feature at the edge stays readable">Two cycles</label>
+        </div>
+      </div>
+
+      <div class="col-auto">
+        <div class="input-group input-group-sm">
+          <button class="btn btn-secondary" type="button" id="searchPeriod" title="Search the displayed points for a period">Search period</button>
+          <span class="input-group-text">from</span>
+          <input type="text" class="form-control" id="pminInput" placeholder="0.05" title="Shortest period to search for, in days. Searching shorter ones takes proportionally longer." style="max-width:6rem;">
+          <span class="input-group-text">d</span>
+        </div>
+      </div>
+    </div>
+
+    <div id="periodogramDiv" style="height:300px; display:none;"></div>
 
     {% if detailed %}
       <div class="row">
@@ -669,10 +897,25 @@
     <li>dropping the measurements flagged during the extraction &mdash; masked or saturated pixels,
       failed extraction and similar (the <i>blended</i> flag alone, set when catalogue neighbours
       contaminate the aperture, is kept, and such points are drawn in gray when the cuts are off);</li>
-    <li>iteratively rejecting the frames with unusually large photometric residual scatter
-      (<code>Std</code>) or unusually poor seeing (<code>FWHM</code>), both clipped at three median
-      absolute deviations above the median.</li>
+    <li>iteratively clipping around the median, in units of the median absolute deviation, the
+      quantities describing the frame a measurement was made on &mdash; its photometric residual
+      scatter (<code>Std</code>, 3&sigma;), its seeing (<code>FWHM</code>, 3&sigma;), the spatial
+      variation of its zero point (<code>ZpStd</code>, 5&sigma;), the fraction of the calibration
+      stars its fit kept (<code>FinalFrac</code>, 3&sigma; from below) and its color response
+      (<code>ColorTerm</code>, 5&sigma; either way);</li>
+    <li>clipping the two quantities belonging to the measurement itself &mdash; its own error
+      (<code>Magerr</code>, 5&sigma; from above) and the concentration of its light
+      (<code>Concentration</code>, 3&sigma; either way). The frame-wide quantities above say nothing
+      about a measurement spoiled on an otherwise good frame, by a satellite trail or a cosmic ray
+      crossing the star, and a handful of those is enough to bury a peak of the periodogram.</li>
   </ul>
+  <p>
+    Note that none of these clips the magnitude itself: doing so would throw away exactly the deep
+    minima one is usually looking for, so it is left to the explicit <i>Clip</i> option below. The
+    error is clipped loosely for the same reason, as a genuinely fainter star is measured less
+    precisely &mdash; at 5&sigma; only an eclipse deeper than about a magnitude comes anywhere near
+    the threshold.
+  </p>
   <p>
     Additionally, the extraction itself already rejects catalogue stars whose in-aperture light is not
     concentrated like a point source, which removes faint non-detections filled by a bright neighbour's
@@ -689,6 +932,11 @@
       <code>YYYY_MM_DD</code>. Nights roll over at local noon.</li>
     <li><b>Max error</b> &mdash; keeps only the measurements with magnitude error below this value. It
       applies to individual measurements, before any averaging.</li>
+    <li><b>Clip</b> &mdash; additionally rejects the measurements deviating from the median magnitude
+      by more than the given number of median absolute deviations. Left empty, and thus disabled, on
+      purpose: unlike the automatic cuts above, which reject what is known to be bad, this one rejects
+      whatever deviates, and so removes the eclipses of a genuine variable together with the outliers.
+      Useful for cleaning up a star expected to be constant, and best avoided otherwise.</li>
     <li><b>Disable quality cuts</b> &mdash; shows all the measurements, including the flagged ones.</li>
     <li><b>Debug</b> &mdash; adds diagnostic panels showing the magnitude against the seeing, the color
       term, the zero point scatter and the image concentration, useful for spotting systematics.</li>
@@ -707,6 +955,40 @@
     <li><b>B-V</b> &mdash; forces the color used for the color term correction instead of fitting it,
       which is useful for a faint or strongly variable object where the fit is unreliable.</li>
   </ul>
+
+  <h6>Searching for a period</h6>
+  <p>
+    <b>Search period</b> computes a Lomb-Scargle periodogram of the very points displayed above, down
+    to the shortest period given in the <i>from</i> field. The cost of the search is set by the range
+    of periods and by the time the light curve spans, and not by the number of points, so asking for
+    very short periods over many years of data takes correspondingly longer; the grid is capped, and
+    the plot says so when that happens.
+  </p>
+  <p>
+    Clicking a peak of the periodogram folds the light curve with that period. The dotted red lines
+    mark the periods the observations themselves imprint on any periodogram &mdash; the day with its
+    harmonics, the sidereal day and the year &mdash; and a peak sitting on one of those is far more
+    likely to come from the sampling than from the star. The reported false alarm probability assumes
+    pure noise and nothing else, so it is optimistic for a handful of points, where a high peak may
+    always be found; the number of points behind it is given in the title.
+  </p>
+  <ul>
+    <li><b>Period</b> and <b>Epoch</b> &mdash; the period the curve is folded with and the moment
+      taken as zero phase, in days and in MJD. Both are filled in by a search, and either may be
+      edited by hand.</li>
+    <li><b>&divide;2</b> and <b>&times;2</b> &mdash; halve or double the period. An eclipsing binary
+      shows two minima per cycle, so a search on it tends to return half of the true period.</li>
+    <li><b>Fold</b> &mdash; switches the plot between time and phase. Folding is done in the browser,
+      so it follows a change of the period immediately.</li>
+    <li><b>Two cycles</b> &mdash; repeats the points over the next cycle as well, which keeps a
+      feature falling on the edge of the phase range readable.</li>
+  </ul>
+  <p>
+    Averaging interacts with the search: with a window of a couple of minutes, variability faster than
+    that is smeared out, so switch <i>Average close points</i> off when looking for very short periods.
+    The instrumental noise floor of about 0.02 mag likewise sets the smallest amplitude that can be
+    found at all.
+  </p>
 
   <h6>Format of the downloaded files</h6>
   <p>

@@ -1,18 +1,25 @@
-from django.http import HttpResponse, FileResponse
+from django.http import HttpResponse, FileResponse, JsonResponse
 from django.template.response import TemplateResponse
 from django.shortcuts import redirect
 from django.views.decorators.cache import cache_page
 from django.views.decorators.csrf import csrf_protect
 from django.db.models import Q
 
+from django.core.cache import cache
+
 from matplotlib.backends.backend_agg import FigureCanvasAgg as FigureCanvas
 from matplotlib.figure import Figure
 import numpy as np
 import json
 import datetime
+import hashlib
+import pickle
+import warnings
 
 from astropy.time import Time
 from astropy.stats import mad_std
+from astropy.timeseries import LombScargle
+from scipy.signal import find_peaks
 
 from .models import Photometry
 
@@ -37,37 +44,41 @@ def radectoxieta(ra, dec, ra0=0, dec0=0):
 
     return xi,eta
 
-def get_lc(request):
+def get_lc(params):
+    """Queryset of the measurements matching the search constraints.
+
+    `params` is any mapping of the query parameters, so both `request.GET` and
+    a plain dictionary of them will do."""
     lc = Photometry.objects.order_by('time')
 
-    night1 = request.GET.get('night1')
+    night1 = params.get('night1')
     if night1:
         lc = lc.filter(time__gte=get_time_from_night(night1))
 
-    night2 = request.GET.get('night2')
+    night2 = params.get('night2')
     if night2:
         lc = lc.filter(time__lte=get_time_from_night(night2, end=True))
 
     # Filter out bad data
     # lc = lc.filter(Q(night__lt='20190216') | Q(night__gt='20190222'))
 
-    channel = request.GET.get('channel')
+    channel = params.get('channel')
     if channel and channel != 'all':
         lc = lc.filter(channel=channel)
 
-    magerr = request.GET.get('magerr')
+    magerr = params.get('magerr')
     if magerr:
         magerr = float(magerr)
         lc = lc.filter(magerr__lt=magerr)
 
-    nstars = request.GET.get('nstars')
+    nstars = params.get('nstars')
     if nstars:
         nstars = int(nstars)
         lc = lc.filter(nstars__gte=nstars)
 
-    ra = float(request.GET.get('ra'))
-    dec = float(request.GET.get('dec'))
-    sr = float(request.GET.get('sr', 0.01))
+    ra = float(params.get('ra'))
+    dec = float(params.get('dec'))
+    sr = float(params.get('sr', 0.01))
 
     # Lc with centers within given search radius
     lc = lc.extra(where=["q3c_radial_query(ra, dec, %s, %s, %s)"], params=(ra, dec, sr))
@@ -207,18 +218,63 @@ def average_lc(data, window=AVERAGE_WINDOW, mode=AVERAGE_MODE):
     return {_: np.array(result[_]) for _ in result}
 
 
-def quality_cuts(flags, stds, fwhms):
+# Automatic cuts applied to the measurements, as (column, side, nsigma), where
+# the side tells which tail is rejected: `upper` and `lower` clip the large and
+# the small values respectively, `both` keeps a symmetric band around the median.
+#
+# Note that none of these is a cut on the magnitude itself. Clipping magnitudes
+# would throw away exactly the deep eclipses one usually looks for, so it is left
+# to the explicit `sigma` option instead. Even the error is clipped loosely, as a
+# fainter star is genuinely measured less precisely.
+QUALITY_CUTS = [
+    ('std', 'upper', 3.0),            # scatter of the photometric solution
+    ('fwhm', 'upper', 3.0),           # seeing
+    ('magerr', 'upper', 5.0),         # measurements spoiled on a good frame
+    ('zp_std', 'upper', 5.0),         # spatial variation of the zero point
+    ('final_frac', 'lower', 3.0),     # fraction of the stars the fit kept
+    ('color_term', 'both', 5.0),      # frames with an atypical color response
+    ('concentration', 'both', 3.0),   # sources not shaped like a point one
+]
+
+
+def quality_cuts(columns):
     """Points passing the standard quality cuts.
 
-    Rejects the flagged measurements and then iteratively clips the frames
-    with unusually large zero point scatter or seeing."""
-    idx = np.asarray(flags) < 2
+    `columns` is a mapping of the measurement columns; the ones missing from it
+    are simply not used. The flagged measurements are rejected outright, and the
+    rest of the columns are clipped iteratively around their median."""
+    idx = np.asarray(columns['flags']) < 2
 
-    for values in [np.asarray(stds), np.asarray(fwhms)]:
+    for name, side, nsigma in QUALITY_CUTS:
+        values = columns.get(name)
+        if values is None:
+            continue
+
+        values = np.asarray(values, dtype=float)
+
         for _ in range(3):
             if not np.sum(idx):
                 return idx
-            idx &= values < np.median(values[idx]) + 3.0*mad_std(values[idx])
+
+            median = np.nanmedian(values[idx])
+            sigma = mad_std(values[idx], ignore_nan=True)
+
+            # A column that is entirely missing, or constant, carries no
+            # information to cut on - leave the measurements alone
+            if not np.isfinite(median) or not np.isfinite(sigma) or sigma <= 0:
+                break
+
+            if side == 'upper':
+                passed = values < median + nsigma*sigma
+            elif side == 'lower':
+                passed = values > median - nsigma*sigma
+            else:
+                passed = np.abs(values - median) < nsigma*sigma
+
+            if np.sum(idx & passed) == np.sum(idx):
+                break
+
+            idx = idx & passed
 
     return idx
 
@@ -260,7 +316,7 @@ def lc_full_text(request):
     used as a starting point for an independent analysis. Only the search
     constraints themselves (position, nights, channel, maximal error) are
     applied."""
-    lc = get_lc(request)
+    lc = get_lc(request.GET)
 
     ra = float(request.GET.get('ra'))
     dec = float(request.GET.get('dec'))
@@ -284,7 +340,11 @@ def lc_full_text(request):
         if request.GET.get('bv_forced'):
             bv = float(request.GET.get('bv_forced'))
         else:
-            idx = quality_cuts(column('flags'), column('std'), column('fwhm'))
+            idx = quality_cuts({
+                _: column(_) for _ in
+                ['flags', 'std', 'fwhm', 'magerr', 'zp_std', 'final_frac',
+                 'color_term', 'concentration']
+            })
             bv = get_bv(mags[idx], color_terms[idx]) if np.sum(idx) else 0.0
 
         mags_calib = filter_lc(mags, color_terms, bv)
@@ -303,78 +363,73 @@ def lc_full_text(request):
     return response
 
 
-def lc(request, mode="jpg", size=800):
-    if mode == 'text':
-        # Raw dump, bypassing the color term correction and the cuts below
-        return lc_full_text(request)
+# The query parameters the data themselves depend on. Everything else - the
+# resolved name, the plot size, the output mode - only affects the presentation,
+# so it must not take part in the cache key below.
+LC_PARAMS = [
+    'ra', 'dec', 'sr', 'night1', 'night2', 'channel', 'magerr', 'nstars',
+    'nofiltering', 'bv_forced', 'sigma', 'average', 'average_window', 'average_mode',
+]
 
-    if True:
-        lc = get_lc(request)
+LC_CACHE_TIMEOUT = 600
 
-        times = np.array([_.time for _ in lc])
-        channels = np.array([_.channel for _ in lc])
-        # filters = np.array([_.filter for _ in lc])
-        filters = np.array(['V' for _ in times])
-        ras = np.array([_.ra for _ in lc])
-        decs = np.array([_.dec for _ in lc])
-        mags = np.array([_.mag for _ in lc])
-        magerrs = np.array([_.magerr for _ in lc])
+# Longer light curves are served but not kept: a wide cone may cover a lot of
+# stars at once, and an entry costs roughly 140 KiB per thousand points
+LC_CACHE_MAX_POINTS = 20000
 
-        flags = np.array([_.flags for _ in lc])
-        fwhms = np.array([_.fwhm for _ in lc])
-        color_terms = np.array([_.color_term for _ in lc])
 
-        stds = np.array([_.std for _ in lc])
-        nstars = np.array([_.nstars for _ in lc])
+def lc_query_params(request):
+    """Stable, hashable form of the parameters the data depend on."""
+    return tuple((_, request.GET.get(_)) for _ in LC_PARAMS)
 
-        # Diagnostics shown in the debug mode. Cast to float so that missing
-        # values become NaNs instead of breaking the arrays.
-        zp_stds = np.array([_.zp_std for _ in lc], dtype=float)
-        concentrations = np.array([_.concentration for _ in lc], dtype=float)
-    else:
-        time0 = datetime.datetime(2018, 1, 1)
 
-        times = np.array([time0 + datetime.timedelta(hours=8)*_ for _ in range(1000)])
-        channels = np.repeat(1, len(times))
-        filters = np.repeat('V', len(times))
-        ras = float(request.GET.get('ra')) + np.random.normal(0, 0.001, size=len(times))
-        decs = float(request.GET.get('dec')) + np.random.normal(0, 0.001, size=len(times))
+def build_lc(params):
+    """Load a light curve and bring it into the form it is displayed in.
 
-        mags = np.random.normal(0, 0.03, size=len(times)) + 10.0 + 1.0*np.sin(2*np.pi*np.array([(_-time0).total_seconds() for _ in times])/3600/24/3/np.e)
-        magerrs = np.repeat(0.03, len(times))
+    Applies the quality cuts, the color term correction and the optional
+    averaging, and returns the resulting columns together with the values
+    describing how they were obtained."""
+    lc = get_lc(params)
 
-        flags = np.repeat(0, len(times))
-        fwhms = np.random.normal(2.0, size=len(times))
-        color_terms = np.repeat(0.0, len(times))
+    times = np.array([_.time for _ in lc])
+    channels = np.array([_.channel for _ in lc])
+    # filters = np.array([_.filter for _ in lc])
+    filters = np.array(['V' for _ in times])
+    ras = np.array([_.ra for _ in lc])
+    decs = np.array([_.dec for _ in lc])
+    mags = np.array([_.mag for _ in lc])
+    magerrs = np.array([_.magerr for _ in lc])
 
-        stds = np.random.normal(0.8, 0.05, size=len(times))
-        nstars = np.repeat(1000, len(times))
+    flags = np.array([_.flags for _ in lc])
+    fwhms = np.array([_.fwhm for _ in lc])
+    color_terms = np.array([_.color_term for _ in lc])
 
-        zp_stds = np.random.normal(0.1, 0.02, size=len(times))
-        concentrations = np.random.normal(0.5, 0.05, size=len(times))
+    stds = np.array([_.std for _ in lc])
+    nstars = np.array([_.nstars for _ in lc])
+
+    # Diagnostics shown in the debug mode. Cast to float so that missing
+    # values become NaNs instead of breaking the arrays.
+    zp_stds = np.array([_.zp_std for _ in lc], dtype=float)
+    concentrations = np.array([_.concentration for _ in lc], dtype=float)
+
+    # Used by the quality cuts only, so not carried into the result
+    final_fracs = np.array([_.final_frac for _ in lc], dtype=float)
 
     mjds = Time(times).mjd if len(times) else []
 
     cols = np.array([{'B':'blue', 'V':'green', 'R':'red', 'I':'orange', 'z':'magenta'}.get(_, 'black') for _ in filters])
 
-    ra = float(request.GET.get('ra'))
-    dec = float(request.GET.get('dec'))
-    sr = float(request.GET.get('sr', 0.01))
-    name = request.GET.get('name')
-
-    if name in ['sexadecimal', 'degrees']:
-        name = None
-
-    if request.GET.get('nofiltering'):
-        filtering = False
-    else:
-        filtering = True
-    bv_forced = request.GET.get('bv_forced', None)
+    filtering = not params.get('nofiltering')
+    bv_forced = params.get('bv_forced', None)
 
     # Quality cuts
     idx0 = np.ones_like(mags, dtype=bool)
     if filtering and len(mags):
-        idx0 = quality_cuts(flags, stds, fwhms)
+        idx0 = quality_cuts({
+            'flags': flags, 'std': stds, 'fwhm': fwhms, 'magerr': magerrs,
+            'zp_std': zp_stds, 'final_frac': final_fracs,
+            'color_term': color_terms, 'concentration': concentrations,
+        })
 
     if bv_forced:
         bv = float(bv_forced)
@@ -382,16 +437,41 @@ def lc(request, mode="jpg", size=800):
         bv = get_bv(mags[idx0], color_terms[idx0])
     mags = filter_lc(mags, color_terms, bv)
 
+    # Optional clipping of the magnitudes themselves, off unless asked for. It
+    # is kept apart from the automatic cuts above on purpose: those reject the
+    # measurements known to be bad, while this one rejects whatever deviates,
+    # and so happily removes the deep eclipses of a genuine variable along with
+    # the outliers. Applied after the color term, i.e. to the displayed values.
+    try:
+        sigma = float(params.get('sigma') or 0)
+    except ValueError:
+        sigma = 0
+
+    if sigma > 0 and np.sum(idx0) > 2:
+        for _ in range(3):
+            median = np.median(mags[idx0])
+            scatter = mad_std(mags[idx0])
+
+            if not np.isfinite(scatter) or scatter <= 0:
+                break
+
+            passed = idx0 & (np.abs(mags - median) < sigma*scatter)
+
+            if np.sum(passed) == np.sum(idx0) or not np.sum(passed):
+                break
+
+            idx0 = passed
+
     # Optionally average the measurements clustered in time (the survey takes
     # several consecutive exposures per channel before repointing). Averaging
     # is applied to the points surviving the quality cuts above.
-    averaging = bool(request.GET.get('average'))
+    averaging = bool(params.get('average'))
     try:
-        average_window = float(request.GET.get('average_window') or AVERAGE_WINDOW)
+        average_window = float(params.get('average_window') or AVERAGE_WINDOW)
     except ValueError:
         average_window = AVERAGE_WINDOW
 
-    average_mode = request.GET.get('average_mode') or AVERAGE_MODE
+    average_mode = params.get('average_mode') or AVERAGE_MODE
     if average_mode not in AVERAGE_MODES:
         average_mode = AVERAGE_MODE
 
@@ -431,12 +511,203 @@ def lc(request, mode="jpg", size=800):
         idx0 = np.ones_like(mags, dtype=bool)
         cols = np.array([{'B':'blue', 'V':'green', 'R':'red', 'I':'orange', 'z':'magenta'}.get(_, 'black') for _ in filters])
 
+    return {
+        'times': times, 'mjds': np.asarray(mjds), 'times0': times0,
+        'channels': channels, 'filters': filters, 'cols': cols,
+        'ras': ras, 'decs': decs,
+        'mags': mags, 'magerrs': magerrs,
+        'flags': flags, 'fwhms': fwhms, 'color_terms': color_terms,
+        'stds': stds, 'nstars': nstars,
+        'zp_stds': zp_stds, 'concentrations': concentrations,
+        'npoints': npoints, 'idx0': idx0, 'bv': bv, 'filtering': filtering,
+        'averaging': averaging, 'average_window': average_window,
+        'average_mode': average_mode,
+    }
+
+
+def cached_lc(request):
+    """`build_lc` for a request, keeping the result for the other views.
+
+    The same light curve is asked for by the plot, by the period search and by
+    the exports in turn, so hold on to it instead of querying the database anew
+    every time."""
+    params = lc_query_params(request)
+    key = 'lc:' + hashlib.md5(pickle.dumps(params)).hexdigest()
+
+    data = cache.get(key)
+    if data is not None:
+        return data
+
+    data = build_lc(dict(params))
+
+    if len(data['times']) <= LC_CACHE_MAX_POINTS:
+        cache.set(key, data, LC_CACHE_TIMEOUT)
+
+    return data
+
+
+# Shortest period searched by default, in days. The survey visits a field a few
+# times a night at best, so shorter periods are mostly aliases anyway, and the
+# frequency grid needed for them grows accordingly.
+PERIOD_MIN = 0.05
+PERIOD_SAMPLES_PER_PEAK = 5
+
+# The grid is what the search costs - it grows with the time span and with the
+# shortest period, and is independent of the number of points - so cap it to
+# keep a single request within a second or so
+PERIOD_MAX_FREQUENCIES = 500000
+
+# The full periodogram is far too big to ship, so it is sent decimated to this
+# many points, keeping the maxima rather than sampling them away
+PERIOD_PLOT_POINTS = 2000
+
+PERIOD_MIN_POINTS = 10
+PERIOD_NPEAKS = 5
+PERIOD_CACHE_TIMEOUT = 600
+
+# Periods the sampling itself imprints on any periodogram from this survey: the
+# solar and sidereal day with their harmonics, and the year
+PERIOD_ALIASES = [1.0, 0.5, 1/3, 0.99726957, 0.49863478, 365.25]
+
+
+def find_period(mjds, mags, magerrs, pmin, pmax):
+    """Lomb-Scargle periodogram of a light curve and its highest peaks."""
+    ls = LombScargle(mjds, mags, magerrs)
+
+    span = np.max(mjds) - np.min(mjds)
+    fmin, fmax = 1.0/pmax, 1.0/pmin
+
+    nfreq = int(np.ceil(PERIOD_SAMPLES_PER_PEAK * span * (fmax - fmin)))
+    truncated = nfreq > PERIOD_MAX_FREQUENCIES
+    nfreq = int(np.clip(nfreq, 100, PERIOD_MAX_FREQUENCIES))
+
+    freq = np.linspace(fmin, fmax, nfreq)
+    power = ls.power(freq)
+
+    # Highest local maxima, so that the neighbouring samples of one and the same
+    # peak are not reported as separate detections
+    idx, _ = find_peaks(power)
+    if not len(idx):
+        idx = np.array([np.argmax(power)])
+    idx = idx[np.argsort(power[idx])[::-1]][:PERIOD_NPEAKS]
+
+    peaks = []
+    for i in idx:
+        # The analytic false alarm probability is not always computable, and
+        # degenerates for a handful of points, so report it only when it is sane
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore')
+                fap = float(ls.false_alarm_probability(power[i], method='baluev'))
+            if not np.isfinite(fap):
+                fap = None
+        except Exception:
+            fap = None
+
+        peaks.append({
+            'period': round(float(1.0/freq[i]), 6),
+            'power': round(float(power[i]), 4),
+            'fap': fap,
+        })
+
+    # Decimate for display by keeping the largest value of every bin, so that a
+    # narrow peak survives instead of falling between the samples
+    nbins = min(PERIOD_PLOT_POINTS, nfreq)
+    edges = np.linspace(0, nfreq, nbins + 1).astype(int)
+    pp, pw = [], []
+    for a, b in zip(edges[:-1], edges[1:]):
+        if b > a:
+            j = a + int(np.argmax(power[a:b]))
+            # Rounded, as the full precision only inflates the response
+            pp.append(round(float(1.0/freq[j]), 6))
+            pw.append(round(float(power[j]), 4))
+
+    return {
+        'periods': pp, 'power': pw, 'peaks': peaks,
+        'nfreq': nfreq, 'truncated': truncated,
+        'pmin': float(pmin), 'pmax': float(pmax), 'span': float(span),
+        'aliases': [_ for _ in PERIOD_ALIASES if pmin <= _ <= pmax],
+    }
+
+
+def period(request):
+    """Search the displayed light curve for a period."""
+    data = cached_lc(request)
+
+    idx = data['idx0']
+    mjds = np.asarray(data['mjds'])[idx]
+    mags = np.asarray(data['mags'])[idx]
+    magerrs = np.asarray(data['magerrs'])[idx]
+
+    if len(mjds) < PERIOD_MIN_POINTS:
+        return JsonResponse({
+            'error': 'Too few points (%d) to search for a period' % len(mjds),
+        }, status=400)
+
+    span = np.max(mjds) - np.min(mjds)
+
+    try:
+        pmin = float(request.GET.get('pmin') or PERIOD_MIN)
+    except ValueError:
+        pmin = PERIOD_MIN
+
+    try:
+        pmax = float(request.GET.get('pmax') or 0.5*span)
+    except ValueError:
+        pmax = 0.5*span
+
+    pmin = max(pmin, 1e-4)
+    pmax = min(max(pmax, 2*pmin), span)
+
+    key = 'period:' + hashlib.md5(pickle.dumps(
+        (lc_query_params(request), pmin, pmax))).hexdigest()
+
+    result = cache.get(key)
+    if result is None:
+        result = find_period(mjds, mags, magerrs, pmin, pmax)
+        cache.set(key, result, PERIOD_CACHE_TIMEOUT)
+
+    result = dict(result)
+    result['npoints'] = int(len(mjds))
+    # Reference epoch for folding, so that the phase does not depend on the
+    # window the light curve happens to be displayed in
+    result['epoch'] = float(np.min(mjds))
+
+    return JsonResponse(result)
+
+
+def lc(request, mode="jpg", size=800):
+    if mode == 'text':
+        # Raw dump, bypassing the color term correction and the cuts below
+        return lc_full_text(request)
+
+    data = cached_lc(request)
+
+    times, mjds, times0 = data['times'], data['mjds'], data['times0']
+    channels, filters, cols = data['channels'], data['filters'], data['cols']
+    ras, decs = data['ras'], data['decs']
+    mags, magerrs = data['mags'], data['magerrs']
+    flags, fwhms, color_terms = data['flags'], data['fwhms'], data['color_terms']
+    stds, nstars = data['stds'], data['nstars']
+    zp_stds, concentrations = data['zp_stds'], data['concentrations']
+    npoints, idx0, bv = data['npoints'], data['idx0'], data['bv']
+    averaging = data['averaging']
+    average_window, average_mode = data['average_window'], data['average_mode']
+
+    ra = float(request.GET.get('ra'))
+    dec = float(request.GET.get('dec'))
+    sr = float(request.GET.get('sr', 0.01))
+    name = request.GET.get('name')
+
+    if name in ['sexadecimal', 'degrees']:
+        name = None
+
     context = {}
 
     context['ra'] = ra
     context['dec'] = dec
     context['sr'] = sr
-    context['filtering'] = filtering
+    context['filtering'] = data['filtering']
 
     if name:
         title = '%s - ' % name

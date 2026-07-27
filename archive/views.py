@@ -104,7 +104,7 @@ def search(request, mode='images'):
 
         params = {}
 
-        for _ in ['type', 'shutter', 'filter', 'night1', 'night2', 'channel', 'maxdist', 'filename', 'coords', 'magerr', 'nstars', 'bv_forced', 'nofiltering', 'detailed', 'average', 'average_window', 'average_mode']:
+        for _ in ['type', 'shutter', 'filter', 'night1', 'night2', 'channel', 'maxdist', 'filename', 'coords', 'magerr', 'nstars', 'bv_forced', 'nofiltering', 'detailed', 'sigma', 'average', 'average_window', 'average_mode']:
             if request.GET.get(_) and request.GET.get(_) != 'all':
                 params[_] = request.GET.get(_)
 
@@ -146,6 +146,7 @@ def search(request, mode='images'):
                 context['lc_json'] = reverse('photometry_json') + '?' + urlencode(params)
                 context['lc_text'] = reverse('photometry_text') + '?' + urlencode(params)
                 context['lc_mjd'] = reverse('photometry_mjd') + '?' + urlencode(params)
+                context['lc_period'] = reverse('photometry_period') + '?' + urlencode(params)
 
                 context['previews'] = position_previews(ra, dec)
                 context['preview_fov'] = PREVIEW_FOV*60  # arcmin, for the caption
