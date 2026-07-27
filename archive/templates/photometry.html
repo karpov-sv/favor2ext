@@ -503,6 +503,10 @@
           <label class="form-check-label" for="average" title="Average the consecutive exposures acquired in a row, improving the accuracy">Average close points</label>
         </div>
         <div class="input-group me-4" style="width:auto;">
+          <select class="form-select" name="average_mode" title="How the measurements of a group are combined" aria-label="Averaging mode" style="max-width:10rem;">
+            <option value="mean" {% if average_mode != 'median' %}selected{% endif %}>weighted mean</option>
+            <option value="median" {% if average_mode == 'median' %}selected{% endif %}>median</option>
+          </select>
           <span class="input-group-text" id="addon-average-window">within</span>
           <input type="text" class="form-control" name="average_window" placeholder="120" {% if average_window %}value="{{ average_window }}"{% endif %} aria-label="Averaging window" aria-describedby="addon-average-window" title="Maximal gap between the measurements to be averaged together, in seconds" style="max-width:6rem;">
           <span class="input-group-text">s</span>
@@ -690,11 +694,16 @@
       term, the zero point scatter and the image concentration, useful for spotting systematics.</li>
     <li><b>Average close points</b> &mdash; the survey acquires several consecutive exposures per
       channel before repointing, so the measurements come in tight clumps about 20 seconds apart
-      separated by much larger gaps. This option combines each clump into a single point using an
-      inverse-variance weighted mean, so its uncertainty shrinks roughly as the square root of the
-      number of combined measurements. The <i>within</i> field sets the largest gap still considered
-      to belong to the same clump; a group is additionally never allowed to span more than three such
-      intervals, so a long continuous sequence is binned rather than collapsed into one point.</li>
+      separated by much larger gaps. This option combines each clump into a single point. The
+      <i>within</i> field sets the largest gap still considered to belong to the same clump; a group
+      is additionally never allowed to span more than three such intervals, so a long continuous
+      sequence is binned rather than collapsed into one point.</li>
+    <li><b>Weighted mean</b> or <b>median</b> &mdash; how the measurements of a clump are combined.
+      The inverse-variance weighted mean is the more precise of the two, shrinking the uncertainty
+      roughly as the square root of the number of combined measurements. The median is instead
+      resistant to a single spoiled measurement, such as a cosmic ray or a satellite trail crossing
+      the star, at the price of a somewhat larger uncertainty &mdash; asymptotically by a factor of
+      about 1.25. With only two measurements in a clump the two modes coincide.</li>
     <li><b>B-V</b> &mdash; forces the color used for the color term correction instead of fitting it,
       which is useful for a faint or strongly variable object where the fit is unreliable.</li>
   </ul>

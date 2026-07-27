@@ -94,6 +94,10 @@ AVERAGE_WINDOW = 120.0
 # follow-up) is binned instead of being collapsed into a single point.
 AVERAGE_MAX_SPAN_FACTOR = 3
 
+# How the measurements of a group are combined
+AVERAGE_MODES = ['mean', 'median']
+AVERAGE_MODE = 'mean'
+
 
 def group_close_measurements(times, keys, window=AVERAGE_WINDOW):
     """Assign a group id to measurements that are close in time.
@@ -130,13 +134,18 @@ def group_close_measurements(times, keys, window=AVERAGE_WINDOW):
     return groups
 
 
-def average_lc(data, window=AVERAGE_WINDOW):
+def average_lc(data, window=AVERAGE_WINDOW, mode=AVERAGE_MODE):
     """Average measurements clustered in time, improving the accuracy.
 
-    Magnitudes within a group are combined with an inverse-variance weighted
-    mean, so the uncertainty of a group of N similar points shrinks roughly as
-    sqrt(N). Flags are OR-ed together, the remaining columns are averaged, and
-    `npoints` reports how many measurements went into each result."""
+    In the `mean` mode the magnitudes within a group are combined with an
+    inverse-variance weighted mean, so the uncertainty of a group of N similar
+    points shrinks roughly as sqrt(N). The `median` mode takes their median
+    instead, which resists a single spoiled measurement at the cost of a larger
+    uncertainty. Flags are OR-ed together, the remaining columns are combined
+    the same way as the magnitudes, and `npoints` reports how many measurements
+    went into every result."""
+    combine = np.median if mode == 'median' else np.mean
+
     keys = np.array(
         ['%s_%s' % (c, f) for c, f in zip(data['channels'], data['filters'])]
     )
@@ -156,20 +165,29 @@ def average_lc(data, window=AVERAGE_WINDOW):
         mag = data['mags'][idx]
         magerr = data['magerrs'][idx]
 
-        # Inverse-variance weights, falling back to equal ones if the errors
-        # are missing or degenerate
-        with np.errstate(divide='ignore', invalid='ignore'):
-            weights = 1.0/magerr**2
-        if not np.all(np.isfinite(weights)) or np.sum(weights) <= 0:
-            weights = np.ones_like(mag)
+        if mode == 'median':
+            result['mags'].append(np.median(mag))
 
-        result['mags'].append(np.sum(weights*mag)/np.sum(weights))
-        result['magerrs'].append(np.sqrt(1.0/np.sum(weights)))
+            # The median is a noisier estimator than the mean: asymptotically its
+            # variance is larger by pi/2. For one or two points it is just their
+            # unweighted mean, so the plain error of the mean applies there.
+            sigma = np.sqrt(np.mean(magerr**2)/n)
+            result['magerrs'].append(sigma if n < 3 else np.sqrt(0.5*np.pi)*sigma)
+        else:
+            # Inverse-variance weights, falling back to equal ones if the errors
+            # are missing or degenerate
+            with np.errstate(divide='ignore', invalid='ignore'):
+                weights = 1.0/magerr**2
+            if not np.all(np.isfinite(weights)) or np.sum(weights) <= 0:
+                weights = np.ones_like(mag)
 
-        # Mean time of the group
+            result['mags'].append(np.sum(weights*mag)/np.sum(weights))
+            result['magerrs'].append(np.sqrt(1.0/np.sum(weights)))
+
+        # Central time of the group
         mjd = data['mjds'][idx]
-        result['mjds'].append(np.mean(mjd))
-        result['times'].append(Time(np.mean(mjd), format='mjd').datetime)
+        result['mjds'].append(combine(mjd))
+        result['times'].append(Time(combine(mjd), format='mjd').datetime)
 
         # Any problem with a constituent frame marks the average. Kept as float
         # to match the type of the non-averaged points.
@@ -181,7 +199,7 @@ def average_lc(data, window=AVERAGE_WINDOW):
         result['filters'].append(data['filters'][idx][0])
 
         for _ in ['ras', 'decs', 'fwhms', 'color_terms', 'stds', 'nstars', 'zp_stds', 'concentrations']:
-            result[_].append(np.mean(data[_][idx]))
+            result[_].append(combine(data[_][idx]))
 
         result['npoints'].append(int(n))
         result['times0'].append(min(data['times'][idx]))
@@ -373,6 +391,10 @@ def lc(request, mode="jpg", size=800):
     except ValueError:
         average_window = AVERAGE_WINDOW
 
+    average_mode = request.GET.get('average_mode') or AVERAGE_MODE
+    if average_mode not in AVERAGE_MODES:
+        average_mode = AVERAGE_MODE
+
     npoints = None
     # Timestamp identifying the frame behind every point; for an averaged group
     # it is the first frame of the group, as the point itself sits at mean time
@@ -391,6 +413,7 @@ def lc(request, mode="jpg", size=800):
                 'zp_stds': zp_stds[idx0], 'concentrations': concentrations[idx0],
             },
             window=average_window,
+            mode=average_mode,
         )
 
         times, mjds = data['times'], data['mjds']
@@ -423,7 +446,8 @@ def lc(request, mode="jpg", size=800):
     title += '%.4f %.3f %.3f - %d pts - mean=%.2f std=%.2f B-V=%.2f' % (ra, dec, sr, len(mags[idx0]), np.mean(mags[idx0]), np.std(mags[idx0]), bv)
 
     if averaging:
-        title += ' - averaged over %.0f s' % average_window
+        title += ' - %s over %.0f s' % (
+            'median' if average_mode == 'median' else 'averaged', average_window)
 
     xi,eta = radectoxieta(ras, decs, ra, dec)
     xi *= 3600
