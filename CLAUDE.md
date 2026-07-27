@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **favor2ext** is an astronomical data processing and archival system for the Mini-MegaTORTORA wide-field survey telescope. It processes FITS images stored on a remote cluster, performs photometric extraction, and serves data through a Django web interface.
 
-The core pipeline and web app are **Python 3** (`extract_photometry_forced.py`, `upload_photometry.py`, `search.py`, `checker*.py`, `favor2.py`, `make_superflats.py`, the Django `archive/` app). A few older standalone scripts (e.g. `make_coadds*.py`) still use Python 2 idioms; the numbered/duplicate legacy variants (`*1.py`) have been removed. Don't assume Python 2 for the active code.
+Everything is **Python 3** — the pipeline scripts, the standalone tools and the Django `archive/` app; the numbered/duplicate legacy variants (`*1.py`) have been removed.
 
 ## Common Commands
 
@@ -69,6 +69,18 @@ find photometry -name '*.parquet' | ./checker_photometry.py \
 4. `upload_photometry.py` bulk-`COPY`s the Parquet rows into the DB (`photometry_staging`
    staging table → served `photometry_new`), touching a `<file>.parquet.upload` marker next
    to each uploaded file so it is not uploaded twice.
+
+Sky mosaic (HiPS) branch, run on the cluster over the same frames:
+
+5. `make_tesselation.py` splits calibrated frames into the cells of a fixed 2° sky
+   tesselation (15"/pix + 30 pix overlap), scaling every cell to a common zero point of
+   19.5 using the per-frame photometry (`zp`, `fwhm`, `color_term`, `std` from the Parquet
+   file). Cells go to `cells/<zone>/<zone>_<zcell>/<frame>.fits` as `IMAGE` + `MASK`
+   compressed HDUs; masked pixels are zeroed *except* saturated ones, which keep their
+   values and are flagged `MASK_SATURATED` so the co-add may fill bright star cores.
+6. `make_coadds_clipped.py` sigma-clips all the frames of a cell directory (in blocks, with
+   bright planets rejected) into `<dir>.coadd.fits`, which then feeds the HiPS generator.
+   It also reads the older single-HDU, NaN-masked cells.
 
 Fast, path-based pipeline prefilters (read filenames on stdin, write survivors on stdout):
 - `checker.py` — drops raw frames that already have a `photometry/<night>/<basename>.parquet`,
