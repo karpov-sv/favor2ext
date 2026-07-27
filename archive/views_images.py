@@ -1,4 +1,4 @@
-from django.http import HttpResponse, FileResponse
+from django.http import HttpResponse, FileResponse, JsonResponse
 from django.template.response import TemplateResponse
 from django.shortcuts import redirect
 from django.views.decorators.cache import cache_page
@@ -170,6 +170,34 @@ def images_cutouts(request):
     context['cutouts'] = True
 
     return TemplateResponse(request, 'images_cutouts.html', context=context)
+
+@permission_required('auth.can_view_images', raise_exception=True)
+def image_by_time(request):
+    """Resolve a photometric measurement back to the frame it was made on.
+
+    The photometry carries no image identifier, but the pair of the exposure
+    time and the channel identifies a frame uniquely."""
+    time = request.GET.get('time')
+    channel = request.GET.get('channel')
+
+    if not time or not channel:
+        return JsonResponse({'error': 'time and channel are required'}, status=400)
+
+    image = Images.objects.filter(time=time, channel=channel).first()
+
+    if image is None:
+        return JsonResponse({'error': 'No image found for this measurement'}, status=404)
+
+    return JsonResponse({
+        'id': image.id,
+        'night': image.night,
+        'channel': image.channel,
+        'type': image.type,
+        'filter': image.filter,
+        'exposure': image.exposure,
+        'time': image.time.isoformat() if image.time else None,
+    })
+
 
 @permission_required('auth.can_view_images', raise_exception=True)
 def image_details(request, id=0):
@@ -605,17 +633,12 @@ def image_cutout(request, id=0, size=0, mode='view'):
         else:
             crop = rescale(crop, size/crop.shape[1], mode='reflect', anti_aliasing=True)
 
-    figsize = (crop.shape[1], crop.shape[0])
-
-    fig = Figure(facecolor='white', dpi=72, figsize=(figsize[0]/72, figsize[1]/72))
-
-    if np.any(np.isfinite(crop)):
-        limits = np.percentile(crop[np.isfinite(crop)], [0.5, float(request.GET.get('qq', 99.75))])
-        fig.figimage(crop, vmin=limits[0], vmax=limits[1], origin='lower', cmap=request.GET.get('cmap', 'Blues_r'))
-
-    canvas = FigureCanvas(fig)
-
-    response = HttpResponse(content_type='image/jpeg')
-    canvas.print_jpg(response)
-
-    return response
+    # Rendered the same way as the image previews, so that the display options of
+    # the interactive overlay work here as well
+    return image_response(
+        crop,
+        stretch=request.GET.get('stretch', 'linear'),
+        qq=[float(request.GET.get('qmin', 0.5)), float(request.GET.get('qmax', 99.75))],
+        cmap=request.GET.get('cmap', 'Blues_r'),
+        quality=int(request.GET.get('quality', 75)),
+    )

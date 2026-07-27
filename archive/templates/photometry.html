@@ -4,6 +4,9 @@
 
 {% block head %}
   {% if lc %}
+    {% if perms.auth.can_view_images %}
+      {% include "popup_image.html" %}
+    {% endif %}
     <script src="https://cdn.plot.ly/plotly-latest.min.js"></script>
     <script language="javascript">
      hide = function(obj){
@@ -40,6 +43,8 @@
      var layout_lc = Object.assign({}, layout_global, {
        xaxis: {title: 'Time, UT', automargin: true, showline: true, zeroline: false},
        yaxis: {title: 'Magnitude', autorange: 'reversed', automargin: true, showline: true, zeroline: false},
+       /* Initial state of the frame popup button, see frameButton below */
+       meta: {frameclick: 'off'},
      });
 
      var layout_fwhm = Object.assign({}, layout_global, {
@@ -62,16 +67,273 @@
        yaxis: {title: 'Magnitude', autorange: 'reversed', automargin: true, showline: true, zeroline: false},
      });
 
-     var config = {responsive: true}
+     /* Whether clicking a light curve point opens the frame it was measured on.
+        Off by default so that clicks while panning or zooming do nothing. */
+     var frameOnClick = false;
+
+     /* Not declared as a 'toggle' button on purpose: those are created highlighted
+        whatever the state is, and every click just flips the highlight without ever
+        looking at it, so it ends up showing the opposite of the truth. Giving the
+        attribute and the value instead makes Plotly derive the highlight by
+        comparing them to the actual hover mode. */
+     var hoverButton = {
+       name: 'togglehover',
+       title: 'Toggle show closest data on hover',
+       icon: Plotly.Icons.tooltip_basic,
+       attr: 'hovermode',
+       val: 'closest',
+       click: function(gd) {
+         var newmode = gd._fullLayout.hovermode ? false : 'closest';
+         Plotly.relayout(gd, 'hovermode', newmode);
+       }
+     };
+
+     {% if perms.auth.can_view_images %}
+     /* Exactly the same machinery as the hover button above, and for the same
+        reason. As this state is not a layout attribute of its own, it is kept in
+        'meta', which Plotly maintains for arbitrary user data: that gives it a home
+        which both survives the layout being rebuilt on every zoom and can be read
+        back by the comparison, so the highlight always follows the truth. */
+     var frameButton = {
+       name: 'toggleframe',
+       title: 'Toggle showing the frame a point was measured on when clicking it',
+       icon: Plotly.Icons.movie,
+       attr: 'meta.frameclick',
+       val: 'on',
+       click: function(gd) {
+         frameOnClick = !frameOnClick;
+
+         var update = {'meta.frameclick': frameOnClick ? 'on' : 'off'};
+
+         /* Plotly reports a clicked point out of the hover data, so it emits no
+            click events at all while the hover is switched off */
+         if (frameOnClick && !gd._fullLayout.hovermode)
+           update.hovermode = 'closest';
+
+         Plotly.relayout(gd, update);
+       }
+     };
+     {% endif %}
+
+     /* The built-in hover buttons cannot be switched off once enabled, and the
+        comparison one is useless with a single dataset, so replace them with ours */
+     var config = {
+       responsive: true,
+       modeBarButtonsToRemove: ['hoverClosestCartesian', 'hoverCompareCartesian'],
+       modeBarButtonsToAdd: [hoverButton],
+     }
+
+     /* The frame popup belongs to the light curve alone, as only it has the click
+        handler attached */
+     var config_lc = {
+       responsive: true,
+       modeBarButtonsToRemove: ['hoverClosestCartesian', 'hoverCompareCartesian'],
+       modeBarButtonsToAdd: [hoverButton{% if perms.auth.can_view_images %}, frameButton{% endif %}],
+     }
 
      var detailed = {% if detailed %}true{% else %}false{%endif%};
 
-     $(document).ready(function() {
-       $('#messageDiv').text("Loading lightcurve data...");
-       $('#dataDiv').hide();
-       $('#messageDiv').show();
+     /* Spinner standing in for something still being loaded, sized so that the
+        content appearing later does not shift the page around it */
+     function loadingPlaceholder(text, minHeight) {
+       return $('<div/>', {
+         class: 'd-flex flex-column justify-content-center align-items-center text-muted',
+         style: 'min-height: ' + (minHeight || 300) + 'px;'
+       })
+         .append($('<div/>', {class: 'spinner-border'}))
+         .append($('<div/>', {class: 'mt-2 placeholder-text'}).text(text || 'Loading...'));
+     }
 
-       Plotly.newPlot('lcDiv', [], layout_lc, config);
+     /* Turns a placeholder into an error message in place */
+     function failPlaceholder(holder, text) {
+       holder.find('.spinner-border').remove();
+       holder.find('.placeholder-text').addClass('text-danger').text(text);
+       return holder;
+     }
+
+     {% if perms.auth.can_view_images %}
+     /* Show the frame a clicked point was measured on, with the neighbouring
+        points reachable from the same popup. The photometry knows no image id,
+        so the frame is resolved from its timestamp and channel. */
+     function showFrame(curveNumber, pointIndex) {
+       var lc = window.lcs[curveNumber];
+
+       if (!lc || !lc.times0 || lc.times0[pointIndex] === undefined)
+         return;
+
+       /* `token` guards against a slow reply overwriting a newer one when the
+          navigation buttons are clicked faster than the frames are loaded */
+       var state = {index: pointIndex, image: null, token: 0};
+
+       var body = $('<div/>', {class: 'text-center'});
+
+       var dialog = bootbox.dialog({
+         title: 'Frame of the measurement',
+         message: body,
+         size: 'large',
+         onEscape: true,
+         buttons: {
+           prev: {
+             label: '< Prev', className: 'btn-secondary ms-1 me-1',
+             callback: function() { load(state.index - 1); return false; }
+           },
+           next: {
+             label: 'Next >', className: 'btn-secondary ms-1 me-auto',
+             callback: function() { load(state.index + 1); return false; }
+           },
+           image: {
+             label: 'Open image', className: 'btn-primary',
+             callback: function() {
+               if (state.image)
+                 window.open('/images/' + state.image.id + '/', '_blank');
+               return false;
+             }
+           },
+           close: {label: 'Close', className: 'btn-secondary'}
+         }
+       });
+
+       function placeholder(text) {
+         return loadingPlaceholder(text || 'Loading the cutout...', 300);
+       }
+
+       function updateButtons() {
+         dialog.find('[data-bb-handler="prev"]').prop('disabled', state.index <= 0);
+         dialog.find('[data-bb-handler="next"]').prop('disabled', state.index >= lc.times0.length - 1);
+         dialog.find('[data-bb-handler="image"]').prop('disabled', !state.image);
+       }
+
+       /* Formats a number, keeping the missing values readable */
+       function num(value, digits) {
+         return (value === null || value === undefined || isNaN(value))
+           ? '-' : Number(value).toFixed(digits);
+       }
+
+       function measurementTable(i) {
+         var rows = [
+           ['Time, UT', lc.times[i]],
+           ['MJD', num(lc.mjds[i], 5)],
+           ['Magnitude', num(lc.mags[i], 3) + ' ± ' + num(lc.magerrs[i], 3)],
+           ['Filter', lc.filter],
+           ['Channel', lc.channels[i]],
+           ['Flags', lc.flags[i].toString(2) + ' (0x' + lc.flags[i].toString(16) + ')'],
+           ['FWHM, pixels', num(lc.fwhms[i], 2)],
+           ['Color term', num(lc.color_terms[i], 3) + ' (B-V = ' + num(lc.bv, 2) + ')'],
+           ['Frame std', num(lc.stds[i], 3)],
+           ['Zero point std', num(lc.zp_stds ? lc.zp_stds[i] : null, 3)],
+           ['Calibration stars', lc.nstars[i]],
+           ['Concentration', num(lc.concentrations ? lc.concentrations[i] : null, 3)],
+           ['Offset, arcsec', num(lc.xi[i], 1) + ' ' + num(lc.eta[i], 1)]
+         ];
+
+         if (lc.npoints && lc.npoints[i] > 1)
+           rows.push(['Averaged over', lc.npoints[i] + ' frames']);
+
+         var table = $('<table/>', {class: 'table table-sm table-striped small mb-0'});
+         rows.forEach(function(row) {
+           $('<tr/>')
+             .append($('<td/>', {class: 'text-muted'}).text(row[0]))
+             .append($('<td/>').text(row[1]))
+             .appendTo(table);
+         });
+
+         return table;
+       }
+
+       function showCutout(image, i) {
+         var cutout = '/images/' + image.id + '/cutout/preview?'
+                    + new URLSearchParams({ra: {{ ra }}, dec: {{ dec }}, sr: 0.167}).toString();
+
+         var holder = placeholder();
+
+         var caption = $('<div/>', {class: 'small text-muted mt-2'}).text(
+           'Image ' + image.id + ' - ' + image.night + ' - channel ' + image.channel
+           + ' - ' + image.filter + ' - ' + image.exposure + ' s'
+           + (lc.npoints && lc.npoints[i] > 1 ? ' - first of ' + lc.npoints[i] + ' averaged frames' : '')
+           + ' - point ' + (i + 1) + ' of ' + lc.times0.length
+         );
+
+         /* 'stdview-image' hands the image over to the overlay adding the stretch
+            and scale controls to it, which the cutouts understand as well */
+         var img = $('<img/>', {
+           class: 'img-fluid d-block mx-auto stdview-image',
+           alt: 'Cutout of image ' + image.id,
+           'data-stretch': 1
+         })
+           .hide()
+           .on('load', function() { holder.remove(); img.show(); })
+           .on('error', function() { failPlaceholder(holder, 'Could not load the cutout.'); });
+
+         var left = $('<div/>', {class: 'col-md text-center'}).append(holder).append(img).append(caption);
+         var right = $('<div/>', {class: 'col'}).append(measurementTable(i));
+
+         body.empty().append($('<div/>', {class: 'row g-3'}).append(left).append(right));
+
+         /* The image is added after the page was loaded, so it has to be annotated
+            explicitly. Done before the loading starts, as annotating moves the image
+            within the document. */
+         overlay_stdview_images();
+
+         /* Set the source only once the handlers are in place, so that an
+            already cached image does not slip through unnoticed */
+         img.attr('src', cutout);
+       }
+
+       function load(i) {
+         if (i < 0 || i >= lc.times0.length)
+           return;
+
+         state.index = i;
+         state.image = null;
+         var token = ++state.token;
+
+         dialog.find('.modal-title').text('Measurement at ' + lc.times0[i]);
+
+         var holder = placeholder('Looking up the frame...');
+         body.empty().append(holder);
+         updateButtons();
+
+         var params = new URLSearchParams({time: lc.times0[i], channel: lc.channels[i]});
+
+         fetch('{% url "image_by_time" %}?' + params.toString())
+           .then(function(response) {
+             if (!response.ok)
+               throw new Error('HTTP ' + response.status);
+             return response.json();
+           })
+           .then(function(image) {
+             if (token !== state.token)
+               return;
+             state.image = image;
+             updateButtons();
+             showCutout(image, i);
+           })
+           .catch(function(error) {
+             if (token !== state.token)
+               return;
+             console.warn(error);
+             failPlaceholder(holder, 'Could not find the frame for this measurement.');
+           });
+       }
+
+       load(pointIndex);
+     }
+     {% endif %}
+
+     $(document).ready(function() {
+       /* Stands in for the plot until the data arrive, roughly as tall as the
+          plot itself so that it does not jump into place */
+       var lcPlaceholder = loadingPlaceholder('Loading the light curve data...', 400);
+       $('#messageDiv').empty().append(lcPlaceholder).show();
+       $('#dataDiv').hide();
+
+       Plotly.newPlot('lcDiv', [], layout_lc, config_lc);
+       {% if perms.auth.can_view_images %}
+       document.getElementById('lcDiv').on('plotly_click', function(data) {
+         if (frameOnClick && data.points && data.points.length)
+           showFrame(data.points[0].curveNumber, data.points[0].pointIndex);
+       });
+       {% endif %}
        if(detailed) {
          Plotly.newPlot('fwhmDiv', [], layout_fwhm, config);
          Plotly.newPlot('stdDiv', [], layout_std, config);
@@ -81,7 +343,7 @@
 
        Plotly.d3.json('{{ lc_json|safe }}', function(error, data){
          if (error) {
-           $('#messageDiv').text("Error loading lightcurve data");
+           failPlaceholder(lcPlaceholder, 'Could not load the light curve data.');
 
            return console.warn(error);
          }

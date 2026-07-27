@@ -1,0 +1,23 @@
+.bootbox .modal-body {
+    padding: 2px;
+}
+
+.bootbox .modal-header {
+    padding-top: 0.3em;
+    padding-bottom: 0.3em;
+}
+
+.bootbox .modal-footer {
+    padding-top: 0.3em;
+    padding-bottom: 0.3em;
+}
+
+.bootbox .modal-dialog {
+    display: inline-block !important;
+}
+
+.bootbox.modal {
+  display: flex !important;
+  /* justify-content: center !important; */
+  /* align-items: center !important; */
+}

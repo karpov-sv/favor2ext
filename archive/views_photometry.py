@@ -144,6 +144,10 @@ def average_lc(data, window=AVERAGE_WINDOW):
 
     result = {_: [] for _ in data}
     result['npoints'] = []
+    # Time of the first frame of the group. The averaged point itself is placed
+    # at the mean time, which for an incomplete group corresponds to no frame at
+    # all, so keep an actual timestamp to refer back to the original image.
+    result['times0'] = []
 
     for gid in sorted(set(groups)):
         idx = groups == gid
@@ -180,6 +184,7 @@ def average_lc(data, window=AVERAGE_WINDOW):
             result[_].append(np.mean(data[_][idx]))
 
         result['npoints'].append(int(n))
+        result['times0'].append(min(data['times'][idx]))
 
     return {_: np.array(result[_]) for _ in result}
 
@@ -369,6 +374,9 @@ def lc(request, mode="jpg", size=800):
         average_window = AVERAGE_WINDOW
 
     npoints = None
+    # Timestamp identifying the frame behind every point; for an averaged group
+    # it is the first frame of the group, as the point itself sits at mean time
+    times0 = times
 
     if averaging and np.sum(idx0) > 0:
         data = average_lc(
@@ -393,6 +401,7 @@ def lc(request, mode="jpg", size=800):
         color_terms, stds, nstars = data['color_terms'], data['stds'], data['nstars']
         zp_stds, concentrations = data['zp_stds'], data['concentrations']
         npoints = data['npoints']
+        times0 = data['times0']
 
         # Quality cuts are already applied, and the colors have to follow the
         # (possibly re-ordered) averaged points
@@ -464,6 +473,7 @@ def lc(request, mode="jpg", size=800):
                         'fwhms': list(fwhms[idx]), 'channels': list(channels[idx]), 'color_terms': list(color_terms[idx]),
                         'stds': list(stds[idx]), 'nstars': list(nstars[idx]),
                         'zp_stds': list(zp_stds[idx]), 'concentrations': list(concentrations[idx]),
+                        'times0': [_.isoformat() for _ in times0[idx]],
                         'npoints': [int(_) for _ in npoints[idx]] if npoints is not None else None})
 
         data = {'name': name, 'title': title, 'ra': ra, 'dec': dec, 'sr': sr, 'lcs': lcs}

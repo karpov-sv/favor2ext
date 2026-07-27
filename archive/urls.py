@@ -29,6 +29,9 @@ urlpatterns = [
     re_path(r'^stats/?$', views_stats.stats, name='stats'),
     re_path(r'^stats/json$', views_stats.stats_json, name='stats_json'),
 
+    # Frame behind a photometric measurement
+    re_path(r'^images/by_time$', views_images.image_by_time, name='image_by_time'),
+
     # Detailed image view
     re_path(r'^images/(?P<id>\d+)/?$', views_images.image_details, name='image_details'),
     re_path(r'^images/(?P<id>\d+)/download$', views_images.image_download, name='image_download'),

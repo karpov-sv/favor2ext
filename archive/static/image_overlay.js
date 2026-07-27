@@ -6,6 +6,12 @@ $(document).ready(function() {
 overlay_stdview_images = function() {
     $('.stdview-image').each(function(index) {
         var image = $(this);
+
+        /* May be called again for the images added to the page dynamically, so
+           skip the ones already wrapped to not annotate them twice */
+        if (image.parent().hasClass('stdview-image-container'))
+            return;
+
         var container = image.wrap("<div/>").parent().addClass('stdview-image-container');
 
         var overlay = $('<div/>').addClass('stdview-image-overlay');
