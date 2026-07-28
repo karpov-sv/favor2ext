@@ -225,8 +225,12 @@ def image_details(request, id=0):
 
     return TemplateResponse(request, 'image.html', context=context)
 
-def image_response(data, qq=[2.5, 99.75], stretch='linear', cmap='Blues_r', quality=75):
-    """Render a 2D array to a JPEG HttpResponse using a fast OpenCV path."""
+def image_response(data, qq=[2.5, 99.75], stretch='linear', cmap='Blues_r', quality=75, mark=None):
+    """Render a 2D array to a JPEG HttpResponse using a fast OpenCV path.
+
+    `mark`, if given, is an (x, y, radius) circle drawn over the result in the
+    pixel coordinates of `data` itself, so the caller is the one to worry about
+    any cropping or scaling it applied beforehand."""
     finite = data[np.isfinite(data)]
     limits = np.percentile(finite, qq) if finite.size else np.array([0.0, 1.0])
 
@@ -251,6 +255,35 @@ def image_response(data, qq=[2.5, 99.75], stretch='linear', cmap='Blues_r', qual
 
     # OpenCV expects BGRA, and our data origin is at the bottom
     data = cv2.cvtColor(data, cv2.COLOR_RGBA2BGRA)
+
+    # Drawn before the flip below, which then carries the circle along with the
+    # pixels it marks
+    if mark is not None:
+        x, y, radius = mark
+
+        if np.all(np.isfinite([x, y, radius])) and radius > 0:
+            # Keyed on the width, which is exactly the size the caller asked for:
+            # the height depends on the shape of the data and wobbles by a pixel
+            # or two between the frames, which is enough to flip the rounding and
+            # to make the same circle look different from one cutout to the next.
+            # Never thinner than two pixels, as JPEG renders a hairline of pure
+            # color poorly - the chroma is subsampled and it washes out.
+            thickness = max(2, int(round(data.shape[1]/256)))
+
+            # OpenCV takes the geometry as fixed-point integers with `shift`
+            # fractional bits, which is how the circle keeps the sub-pixel
+            # position it is given instead of snapping to the pixel grid
+            shift = 4
+            f = 1 << shift
+
+            cv2.circle(
+                data, (int(round(x*f)), int(round(y*f))), int(round(radius*f)),
+                (0, 0, 255, 255),  # BGRA, i.e. red
+                thickness=thickness,
+                lineType=cv2.LINE_AA,
+                shift=shift,
+            )
+
     data = cv2.flip(data, 0)
 
     success, buf = cv2.imencode('.jpg', data, [cv2.IMWRITE_JPEG_QUALITY, int(quality)])
@@ -627,11 +660,33 @@ def image_cutout(request, id=0, size=0, mode='view'):
         response['Content-Length'] = len(s.getvalue())
         return response
 
+    # Optional circle marking a position, e.g. the star a light curve point was
+    # measured on. Its radius is in the pixels of the original frame - the same
+    # units as the FWHM stored with the photometry, so that the photometric
+    # aperture may be drawn without knowing the pixel scale of the channel.
+    mark = None
+    try:
+        mark_x, mark_y = WCS(cropheader).all_world2pix(
+            float(request.GET['mark_ra']), float(request.GET['mark_dec']), 0
+        )
+        mark = [float(mark_x), float(mark_y), float(request.GET.get('mark_radius', 0))]
+    except (KeyError, TypeError, ValueError):
+        pass
+
     if size:
+        scale = size/crop.shape[1]
+
         if size > crop.shape[1]:
-            crop = rescale(crop, size/crop.shape[1], mode='reflect', anti_aliasing=False, order=0)
+            crop = rescale(crop, scale, mode='reflect', anti_aliasing=False, order=0)
         else:
-            crop = rescale(crop, size/crop.shape[1], mode='reflect', anti_aliasing=True)
+            crop = rescale(crop, scale, mode='reflect', anti_aliasing=True)
+
+        # The mark has to follow the pixels it points at. Rescaling maps the
+        # centre of an input pixel to (x + 0.5)*scale - 0.5 rather than to
+        # x*scale, so leaving the half pixel out would shift the circle by half
+        # of the upscaling - about a third of a frame pixel for the previews.
+        if mark is not None:
+            mark = [(mark[0] + 0.5)*scale - 0.5, (mark[1] + 0.5)*scale - 0.5, mark[2]*scale]
 
     # Rendered the same way as the image previews, so that the display options of
     # the interactive overlay work here as well
@@ -641,4 +696,5 @@ def image_cutout(request, id=0, size=0, mode='view'):
         qq=[float(request.GET.get('qmin', 0.5)), float(request.GET.get('qmax', 99.75))],
         cmap=request.GET.get('cmap', 'Blues_r'),
         quality=int(request.GET.get('quality', 75)),
+        mark=mark,
     )

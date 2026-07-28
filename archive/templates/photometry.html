@@ -162,6 +162,12 @@
         of the placeholder option each of them starts with */
      var CUTOUT_VIEW_CONTROLS = {Stretch: 'stretch', Scale: 'qmax'};
 
+     /* Radius of the photometric aperture, in units of the FWHM - the value the
+        forced photometry is extracted with. The FWHM is stored in the pixels of
+        the frame, and the cutouts accept the radius in the very same units, so
+        the pixel scale of the channel never enters the picture. */
+     var APERTURE_FWHM_FACTOR = 1.5;
+
      /* Show the frame a clicked point was measured on, with the neighbouring
         points reachable from the same popup. The photometry knows no image id,
         so the frame is resolved from its timestamp and channel. */
@@ -173,8 +179,10 @@
 
        /* `token` guards against a slow reply overwriting a newer one when the
           navigation buttons are clicked faster than the frames are loaded.
-          `view` keeps the display settings across the frames of one popup. */
-       var state = {index: pointIndex, image: null, token: 0, view: {}};
+          `view` keeps the display settings across the frames of one popup, and
+          `mark` whether the measured star is circled - on to start with, as the
+          first question about a cutout is usually which source it is about. */
+       var state = {index: pointIndex, image: null, token: 0, view: {}, mark: true};
 
        var body = $('<div/>', {class: 'text-center'});
 
@@ -269,6 +277,11 @@
            else
              state.view[name] = value;
          });
+
+         /* The aperture is a property of the frame rather than of the display,
+            so only whether it is drawn carries over - the radius itself is
+            recomputed from the seeing of whatever frame comes next */
+         state.mark = url.searchParams.has('mark_ra');
        }
 
        function showCutout(image, i) {
@@ -276,6 +289,12 @@
 
          for (var name in state.view)
            params.set(name, state.view[name]);
+
+         if (state.mark) {
+           params.set('mark_ra', {{ ra }});
+           params.set('mark_dec', {{ dec }});
+           params.set('mark_radius', APERTURE_FWHM_FACTOR*lc.fwhms[i]);
+         }
 
          var cutout = '/images/' + image.id + '/cutout/preview?' + params.toString();
 
@@ -293,7 +312,12 @@
          var img = $('<img/>', {
            class: 'img-fluid d-block mx-auto stdview-image',
            alt: 'Cutout of image ' + image.id,
-           'data-stretch': 1
+           'data-stretch': 1,
+           /* Adds the control circling the measured star with the aperture the
+              photometry was extracted through */
+           'data-mark-ra': {{ ra }},
+           'data-mark-dec': {{ dec }},
+           'data-mark-radius': APERTURE_FWHM_FACTOR*lc.fwhms[i]
          })
            .hide()
            .on('load', function() { holder.remove(); img.show(); })
@@ -311,12 +335,17 @@
 
          /* The controls are built anew along with the image, so they have to be
             pointed back at the settings the URL above already carries */
-         img.closest('.stdview-image-container').find('select').each(function() {
+         var container = img.closest('.stdview-image-container');
+
+         container.find('select').each(function() {
            var name = CUTOUT_VIEW_CONTROLS[$(this).find('option').first().text()];
 
            if (name && state.view[name] !== undefined)
              $(this).val(state.view[name]);
          });
+
+         /* The mark is the only checkbox the popup asks the overlay for */
+         container.find('input[type="checkbox"]').prop('checked', state.mark);
 
          /* Set the source only once the handlers are in place, so that an
             already cached image does not slip through unnoticed */
