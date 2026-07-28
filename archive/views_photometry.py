@@ -106,8 +106,20 @@ AVERAGE_WINDOW = 120.0
 AVERAGE_MAX_SPAN_FACTOR = 3
 
 # How the measurements of a group are combined
-AVERAGE_MODES = ['mean', 'median']
+AVERAGE_MODES = ['mean', 'median', 'clipped']
 AVERAGE_MODE = 'mean'
+
+# How far a measurement may deviate from the median of its group, in units of
+# the expected uncertainty of that deviation, before the `clipped` mode drops it.
+# Kept loose, as the point of the mode is to remove the grossly spoiled
+# measurements rather than to trim the distribution.
+AVERAGE_CLIP_SIGMA = 5.0
+
+# Systematic scatter of the survey photometry, added in quadrature to the errors
+# when deciding what deviates. The reported errors are photometric only, while
+# the light curves have an irreducible floor of about this size, so without it a
+# bright star with tiny errors would have its perfectly normal points rejected.
+AVERAGE_CLIP_FLOOR = 0.02
 
 
 def group_close_measurements(times, keys, window=AVERAGE_WINDOW):
@@ -145,6 +157,39 @@ def group_close_measurements(times, keys, window=AVERAGE_WINDOW):
     return groups
 
 
+def clip_group(mags, magerrs, sigma=AVERAGE_CLIP_SIGMA, floor=AVERAGE_CLIP_FLOOR):
+    """Members of a group not deviating from its median.
+
+    The deviation of every measurement from the median of the group is compared
+    with what its own error, and the error of the median itself, allow. This is
+    what an inverse-variance weighted mean cannot do on its own: a spuriously
+    bright measurement is by construction assigned a small error, so it comes
+    with an enormous weight and the average follows it instead of the good
+    points. Fewer than three measurements are left alone, as with two of them
+    there is no way to tell which one is the outlier."""
+    idx = np.ones(len(mags), dtype=bool)
+
+    if len(mags) < 3:
+        return idx
+
+    median = np.median(mags)
+
+    # Uncertainty of the median, taken as that of a typical member. Being a
+    # rough scale rather than a rigorous error, it needs no sqrt(N) refinement.
+    err0 = np.median(magerrs)
+
+    with np.errstate(invalid='ignore'):
+        scale = np.sqrt(magerrs**2 + err0**2 + 2*floor**2)
+        passed = np.abs(mags - median) < sigma*scale
+
+    # A group where the test is unusable (missing errors, or everything
+    # rejected) is kept whole rather than silently emptied
+    if not np.all(np.isfinite(scale)) or not np.any(passed):
+        return idx
+
+    return passed
+
+
 def average_lc(data, window=AVERAGE_WINDOW, mode=AVERAGE_MODE):
     """Average measurements clustered in time, improving the accuracy.
 
@@ -152,9 +197,13 @@ def average_lc(data, window=AVERAGE_WINDOW, mode=AVERAGE_MODE):
     inverse-variance weighted mean, so the uncertainty of a group of N similar
     points shrinks roughly as sqrt(N). The `median` mode takes their median
     instead, which resists a single spoiled measurement at the cost of a larger
-    uncertainty. Flags are OR-ed together, the remaining columns are combined
-    the same way as the magnitudes, and `npoints` reports how many measurements
-    went into every result."""
+    uncertainty. The `clipped` mode first drops the members deviating from the
+    median of their group (see `clip_group`) and then takes the weighted mean of
+    the rest, keeping the precision of the mean where nothing is wrong. Flags are
+    OR-ed together, the remaining columns are combined the same way as the
+    magnitudes, and `npoints` reports how many measurements went into every
+    result - which in the `clipped` mode is the number actually used, not the
+    number of measurements the group started with."""
     combine = np.median if mode == 'median' else np.mean
 
     keys = np.array(
@@ -171,6 +220,14 @@ def average_lc(data, window=AVERAGE_WINDOW, mode=AVERAGE_MODE):
 
     for gid in sorted(set(groups)):
         idx = groups == gid
+
+        if mode == 'clipped':
+            # The rejected members drop out of every column, not just of the
+            # magnitude, so that the result describes the same measurements
+            sel = np.where(idx)[0]
+            idx = np.zeros_like(idx)
+            idx[sel[clip_group(data['mags'][sel], data['magerrs'][sel])]] = True
+
         n = np.sum(idx)
 
         mag = data['mags'][idx]

@@ -733,8 +733,9 @@
         </div>
         <div class="input-group me-4" style="width:auto;">
           <select class="form-select" name="average_mode" title="How the measurements of a group are combined" aria-label="Averaging mode" style="max-width:10rem;">
-            <option value="mean" {% if average_mode != 'median' %}selected{% endif %}>weighted mean</option>
+            <option value="mean" {% if average_mode != 'median' and average_mode != 'clipped' %}selected{% endif %}>weighted mean</option>
             <option value="median" {% if average_mode == 'median' %}selected{% endif %}>median</option>
+            <option value="clipped" {% if average_mode == 'clipped' %}selected{% endif %}>clipped mean</option>
           </select>
           <span class="input-group-text" id="addon-average-window">within</span>
           <input type="text" class="form-control" name="average_window" placeholder="120" {% if average_window %}value="{{ average_window }}"{% endif %} aria-label="Averaging window" aria-describedby="addon-average-window" title="Maximal gap between the measurements to be averaged together, in seconds" style="max-width:6rem;">
@@ -992,12 +993,19 @@
       <i>within</i> field sets the largest gap still considered to belong to the same clump; a group
       is additionally never allowed to span more than three such intervals, so a long continuous
       sequence is binned rather than collapsed into one point.</li>
-    <li><b>Weighted mean</b> or <b>median</b> &mdash; how the measurements of a clump are combined.
-      The inverse-variance weighted mean is the more precise of the two, shrinking the uncertainty
-      roughly as the square root of the number of combined measurements. The median is instead
-      resistant to a single spoiled measurement, such as a cosmic ray or a satellite trail crossing
-      the star, at the price of a somewhat larger uncertainty &mdash; asymptotically by a factor of
-      about 1.25. With only two measurements in a clump the two modes coincide.</li>
+    <li><b>Weighted mean</b>, <b>median</b> or <b>clipped mean</b> &mdash; how the measurements of a
+      clump are combined. The inverse-variance weighted mean is the most precise of the three,
+      shrinking the uncertainty roughly as the square root of the number of combined measurements,
+      but it is also the most vulnerable to a spoiled measurement: a cosmic ray or a satellite trail
+      makes the star look brighter, a brighter measurement is assigned a smaller error, and a smaller
+      error means a larger weight, so the average follows the spoiled point rather than the good
+      ones. The median is immune to that, at the price of a somewhat larger uncertainty &mdash;
+      asymptotically by a factor of about 1.25. The clipped mean is the compromise: the measurements
+      deviating from the median of their clump by more than five times the uncertainty of that
+      deviation are dropped, and the weighted mean is taken over the rest, so a clean clump keeps the
+      full precision of the mean. Clumps of fewer than three measurements are never clipped, as there
+      is no way to tell which of two disagreeing measurements is the wrong one; with two of them all
+      three modes coincide.</li>
     <li><b>B-V</b> &mdash; forces the color used for the color term correction instead of fitting it,
       which is useful for a faint or strongly variable object where the fit is unreliable.</li>
   </ul>
