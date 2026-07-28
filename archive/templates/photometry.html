@@ -152,6 +152,16 @@
      }
 
      {% if perms.auth.can_view_images %}
+     /* Cutout parameters describing how the pixels are displayed rather than
+        which ones - the only ones the cutout view understands beyond the
+        position. They are carried over when stepping to another point, so that
+        a faint star stays visible instead of the display resetting every time. */
+     var CUTOUT_VIEW_PARAMS = ['stretch', 'qmin', 'qmax'];
+
+     /* The same parameters as driven by the overlay controls, keyed by the label
+        of the placeholder option each of them starts with */
+     var CUTOUT_VIEW_CONTROLS = {Stretch: 'stretch', Scale: 'qmax'};
+
      /* Show the frame a clicked point was measured on, with the neighbouring
         points reachable from the same popup. The photometry knows no image id,
         so the frame is resolved from its timestamp and channel. */
@@ -162,8 +172,9 @@
          return;
 
        /* `token` guards against a slow reply overwriting a newer one when the
-          navigation buttons are clicked faster than the frames are loaded */
-       var state = {index: pointIndex, image: null, token: 0};
+          navigation buttons are clicked faster than the frames are loaded.
+          `view` keeps the display settings across the frames of one popup. */
+       var state = {index: pointIndex, image: null, token: 0, view: {}};
 
        var body = $('<div/>', {class: 'text-center'});
 
@@ -240,9 +251,33 @@
          return table;
        }
 
+       /* The overlay controls edit the image URL in place, so the settings the
+          user picked are read back from it before the image is thrown away */
+       function rememberView() {
+         var img = body.find('img.stdview-image');
+
+         if (!img.length || !img.attr('src'))
+           return;
+
+         var url = new URL(img.attr('src'), window.location);
+
+         CUTOUT_VIEW_PARAMS.forEach(function(name) {
+           var value = url.searchParams.get(name);
+
+           if (value === null)
+             delete state.view[name];
+           else
+             state.view[name] = value;
+         });
+       }
+
        function showCutout(image, i) {
-         var cutout = '/images/' + image.id + '/cutout/preview?'
-                    + new URLSearchParams({ra: {{ ra }}, dec: {{ dec }}, sr: 0.167}).toString();
+         var params = new URLSearchParams({ra: {{ ra }}, dec: {{ dec }}, sr: 0.167});
+
+         for (var name in state.view)
+           params.set(name, state.view[name]);
+
+         var cutout = '/images/' + image.id + '/cutout/preview?' + params.toString();
 
          var holder = placeholder();
 
@@ -274,6 +309,15 @@
             within the document. */
          overlay_stdview_images();
 
+         /* The controls are built anew along with the image, so they have to be
+            pointed back at the settings the URL above already carries */
+         img.closest('.stdview-image-container').find('select').each(function() {
+           var name = CUTOUT_VIEW_CONTROLS[$(this).find('option').first().text()];
+
+           if (name && state.view[name] !== undefined)
+             $(this).val(state.view[name]);
+         });
+
          /* Set the source only once the handlers are in place, so that an
             already cached image does not slip through unnoticed */
          img.attr('src', cutout);
@@ -282,6 +326,8 @@
        function load(i) {
          if (i < 0 || i >= lc.times0.length)
            return;
+
+         rememberView();
 
          state.index = i;
          state.image = null;
