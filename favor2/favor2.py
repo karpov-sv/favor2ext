@@ -72,14 +72,22 @@ class Favor2(DB):
         self.location = EarthLocation(lat=latitude * u.deg, lon=longitude * u.deg, height=elevation * u.m)
 
         # Cache of recent get_stars() cone searches, keyed by query parameters.
-        # Only the most recent cone per key is kept: that is all the common case
-        # needs (consecutive frames of the same pointing) and it bounds memory -
-        # each cached catalogue can be large, and there is one key per catalogue
-        # (positions and calibration), so a bigger cache multiplies the footprint
-        # and can OOM batches that jump between pointings without ever hitting.
+        # Frames reach the pipeline in time order, so the channels arrive
+        # round-robin and every channel keeps its pointing over many consecutive
+        # frames. A single slot is therefore always evicted by the other channels
+        # before it can be reused and never hits at all; the cache has to hold at
+        # least one cone per channel to be of any use. Each cached catalogue is
+        # tens of MB and there is one key per catalogue (positions and
+        # calibration), which bounds the footprint at a few hundred MB.
         self._stars_cache = {}
-        self._stars_cache_size = 1
+        self._stars_cache_size = 16
         self._stars_cache_margin = 0.02  # query this much wider, so nearby pointings hit
+
+        # Cache of find_image() lookups, keyed by the query itself and valid only
+        # over the time interval the answer does not change in (see find_image).
+        # The entries are tiny (a filename and two timestamps).
+        self._image_cache = {}
+        self._image_cache_size = 256
 
     def tempdir(self, prefix='favor2'):
         return tempfile.mkdtemp(prefix=prefix)
@@ -132,19 +140,63 @@ class Favor2(DB):
             conditions.append('pos1=%s')
             args.append(pos1)
 
+        # Master darks and flats change rarely, but every frame looks both of them
+        # up, so the queries are pure overhead once the answer is known. The most
+        # recent image at or before `time` stays the answer until the next image of
+        # the same kind appears, so the result is cached together with that validity
+        # interval and reused only while `time` falls inside it. Keying on the night
+        # instead would be wrong: most master flats are timestamped in the middle of
+        # the night they belong to, so frames of a single night legitimately resolve
+        # to two different flats. Only the `before` search is cached - the answer to
+        # the `after` one changes with every earlier time.
+        cache_key = (tuple(conditions), tuple(args)) if before and time is not None else None
+
+        if cache_key is not None and cache_key in self._image_cache:
+            filename, valid_from, valid_until = self._image_cache[cache_key]
+            if ((valid_from is None or time >= valid_from)
+                    and (valid_until is None or time < valid_until)):
+                return filename
+
         res = None
 
         if before:
             res = self.query(
-                'SELECT filename FROM images WHERE ' + ' AND '.join(conditions + ['time <= %s']) + ' ORDER BY time DESC LIMIT 1;',
+                'SELECT filename, time FROM images WHERE ' + ' AND '.join(conditions + ['time <= %s']) + ' ORDER BY time DESC LIMIT 1;',
                 args + [time], table=False, verbose=verbose)
 
         if not res:
+            # Nothing before `time`, so fall back to the earliest image after it.
+            # That one stays the answer for every earlier time as well, as an image
+            # before an earlier time would have been before `time` too.
             res = self.query(
-                'SELECT filename FROM images WHERE ' + ' AND '.join(conditions + ['time > %s']) + ' ORDER BY time ASC LIMIT 1;',
+                'SELECT filename, time FROM images WHERE ' + ' AND '.join(conditions + ['time > %s']) + ' ORDER BY time ASC LIMIT 1;',
                 args + [time], table=False, verbose=verbose)
 
-        return res
+            if not res:
+                return None
+
+            self._cache_image(cache_key, res['filename'], None, res['time'])
+
+            return res['filename']
+
+        # The lookup keeps returning this image until the next one of the same kind
+        next_time = self.query(
+            'SELECT time FROM images WHERE ' + ' AND '.join(conditions + ['time > %s']) + ' ORDER BY time ASC LIMIT 1;',
+            args + [time], table=False, verbose=verbose)
+
+        self._cache_image(cache_key, res['filename'], res['time'], next_time if next_time else None)
+
+        return res['filename']
+
+    def _cache_image(self, key, filename, valid_from, valid_until):
+        if key is None:
+            return
+
+        if len(self._image_cache) >= self._image_cache_size:
+            # Plain FIFO eviction - the cache only has to survive a batch of frames
+            del self._image_cache[next(iter(self._image_cache))]
+
+        self._image_cache[key] = (filename, valid_from, valid_until)
 
     def get_stars(self, ra0=0, dec0=0, sr0=0, limit=10000, catalog='pickles', extra=[], extrafields=None, verbose=False):
         """Query a local star catalog from the database and return an astropy Table

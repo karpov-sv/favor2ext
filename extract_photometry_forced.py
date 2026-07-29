@@ -304,6 +304,13 @@ def process_file(filename, favor2=None, verbose=False, replace=False, base='phot
 
     log(f"{len(cat_calib)} {calib_catalog} calibration stars (V < {calib_mag_limit})")
 
+    # Everything the database is needed for is done - the rest of the frame is pure
+    # computation, and takes far longer than the queries did. Hand the connection
+    # back instead of holding a server slot idle through it, so that the number of
+    # workers is no longer capped by the server's max_connections. The next query,
+    # on the next frame, reconnects on its own.
+    favor2.release()
+
     # Detect objects - used to estimate a spatial FWHM model for aperture scaling
     # and to collect non-catalogue detections below
     obj_det = photometry.get_objects_sep(
