@@ -508,6 +508,8 @@ def process_file(filename, favor2=None, verbose=False, replace=False, base='phot
     # cloud, poor WCS, etc.) has a larger zero-point scatter than a clean one.
     obj.meta['zp_std'] = float(np.std(obj['zp']))
 
+    # May legitimately be None when the S/N model cannot be built or its root is
+    # not found - the frame is still perfectly usable, the limit is just unknown
     obj.meta['mag_limit'] = pipeline.get_detection_limit(obj, sn=5, verbose=verbose)
 
     obj.meta['filename'] = filename
@@ -521,8 +523,10 @@ def process_file(filename, favor2=None, verbose=False, replace=False, base='phot
     obj.meta['shutter'] = shutter
     obj.meta['night'] = night
 
+    mag_limit = obj.meta['mag_limit']
     log(f"{filename}: {obj.meta['nstars']} good matches, "
-        f"std = {obj.meta['std']:.2f}, limit = {obj.meta['mag_limit']:.2f}")
+        f"std = {obj.meta['std']:.2f}, "
+        f"limit = {'%.2f' % mag_limit if mag_limit is not None else 'unknown'}")
 
     # Remove unserializable fields before storing
     obj.meta.pop('fwhm_phot_model', None)
