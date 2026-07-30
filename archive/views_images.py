@@ -33,6 +33,8 @@ from .models import Images
 from . import settings
 from .image_data import find_calibration_image, load_raw, load_calibrated
 
+from stdpipe import astrometry, photometry, pipeline, plots
+
 # Favor2ext modules
 from favor2 import calibrate
 from favor2 import utils
@@ -499,6 +501,123 @@ def images_nights(request):
 
     return TemplateResponse(request, 'nights.html', context=context)
 
+# The analysis below follows extract_photometry_forced.py, so that what is shown
+# here is what the photometry the pipeline stores is actually built upon
+ANALYSIS_CATALOG = 'gaiadr3syn'  # Calibration catalogue
+ANALYSIS_MAG_LIMIT = 13          # Calibration stars down to this V magnitude
+ANALYSIS_APER = 1.5              # Aperture radius, in units of FWHM
+ANALYSIS_BG_SIZE = 128           # Background mesh size, in pixels
+ANALYSIS_MINAREA = 3             # Minimal number of pixels above the threshold
+ANALYSIS_SPATIAL_ORDER = 3       # Order of spatial zero point variations
+ANALYSIS_COLOR_ORDER = 1         # Color term is linear in B-V
+
+
+def analysis_message(fig, text, ax=None):
+    """Say why there is nothing to plot, instead of returning an empty image."""
+    ax = ax if ax is not None else fig.add_subplot(111)
+
+    ax.text(0.5, 0.5, text, ha='center', va='center', transform=ax.transAxes)
+    ax.set_axis_off()
+
+
+def analysis_title(image, filename):
+    """Common part of the plot titles - what frame it is all about."""
+    return '%s - channel %s shutter %s %s %s s' % (
+        posixpath.split(filename)[-1], image.channel, image.shutter, image.filter, image.exposure
+    )
+
+
+def analysis_mask(image, data, header):
+    """Pixels not to be trusted: non-finite, saturated or permanently blemished."""
+    mask = ~np.isfinite(data)
+
+    if 'SATURATE' in header:
+        mask |= data > 0.9*header['SATURATE']
+
+    if header.get('BLEMISHCORRECTION', 1) and image.shutter is not None and image.channel is not None:
+        blemish = posixpath.join(settings.BASE_DIR, 'calibrations',
+                                 'blemish_shutter_%d_channel_%d.fits' % (image.shutter, image.channel))
+        if posixpath.exists(blemish):
+            mask |= fits.getdata(blemish) > 0
+
+    return mask
+
+
+def analysis_objects(image, data, mask, wcs=None, aper=None):
+    """Objects detected on the frame, with the detection settings of the pipeline.
+
+    `aper`, if given, is a fixed aperture radius in pixels instead of the default
+    one scaled with the FWHM."""
+    return photometry.get_objects_sep(
+        data, mask=mask, wcs=wcs,
+        thresh=5, r0=0, bg_size=ANALYSIS_BG_SIZE, minarea=ANALYSIS_MINAREA,
+        aper=aper if aper else ANALYSIS_APER, fwhm=not aper,
+        gain=0.67 if image.shutter == 0 else 1.9,
+        optimal=False, centroid=False, verbose=False,
+    )
+
+
+def analysis_fwhm(obj, shape):
+    """Robust global FWHM in pixels, falling back to the plain median of the
+    detections when the estimator has too little to work with."""
+    fwhm = float(photometry.estimate_fwhm_from_objects(
+        obj, snr_min=10.0, max_ellipticity=0.3, use_flags=True,
+        image_shape=shape, verbose=False,
+    ))
+
+    if not np.isfinite(fwhm):
+        fwhm = np.nanmedian(obj['fwhm'])
+
+    return fwhm
+
+
+def analysis_catalog(wcs, shape):
+    """Calibration stars covering the frame, or None if there are none."""
+    ra0, dec0, sr0 = astrometry.get_frame_center(wcs=wcs, shape=shape)
+
+    if ra0 is None or sr0 is None:
+        return None
+
+    favor2 = Favor2(dbname=settings.DATABASES['favor2']['NAME'],
+                    dbhost=settings.DATABASES['favor2']['HOST'])
+
+    try:
+        return favor2.get_stars(ra0, dec0, sr0, catalog=ANALYSIS_CATALOG,
+                                extra=['v < %g' % ANALYSIS_MAG_LIMIT], limit=1000000)
+    finally:
+        # One frame per request, so the connection is of no use until the next
+        # one, which will open its own
+        favor2.release()
+
+
+def analysis_filter(image):
+    """Catalogue band to calibrate against. The Clear filter of Mini-MegaTORTORA
+    is closest to Johnson V, as in extract_photometry_forced.py"""
+    fname = (image.filter or '').strip()
+
+    return 'V' if fname in ['Clear', ''] else fname
+
+
+def analysis_match(obj, cat, sr, fname):
+    """Photometric match against the catalogue, the way the pipeline does it -
+    a spatially varying zero point plus a linear color term in B-V.
+
+    `update` is off, so that the same detections may be matched against several
+    bands in turn without carrying the results of the previous one."""
+    if fname not in cat.colnames:
+        return None
+
+    return pipeline.calibrate_photometry(
+        obj, cat, sr=sr,
+        order=ANALYSIS_SPATIAL_ORDER, use_color=ANALYSIS_COLOR_ORDER,
+        accept_flags=0x01, max_intrinsic_rms=0.02,
+        cat_col_mag=fname, cat_col_mag_err=fname + 'err' if fname + 'err' in cat.colnames else None,
+        cat_col_mag1='B', cat_col_mag2='V',
+        cat_col_ra='ra', cat_col_dec='dec',
+        update=False, verbose=False,
+    )
+
+
 @permission_required('auth.can_analyze_images', raise_exception=True)
 # @cache_page(3600)
 def image_analysis(request, id=0, mode='fwhm'):
@@ -506,30 +625,24 @@ def image_analysis(request, id=0, mode='fwhm'):
     filename = image.filename
     filename = posixpath.join(settings.BASE_DIR, filename)
 
-    data = fits.getdata(filename, -1).astype(np.double)
-    header = fits.getheader(filename, -1)
+    # The same calibrated pixels the frame view shows, cached per frame
+    dark_image, flat_image = None, None
+    if image.type not in ['masterdark', 'masterflat']:
+        if image.type not in ['dark']:
+            dark_image = find_calibration_image(image, 'masterdark')
+        if dark_image is not None and image.type not in ['flat', 'skyflat']:
+            flat_image = find_calibration_image(image, 'masterflat')
+
+    data, header = load_calibrated(image, dark_image, flat_image)
 
     # Clean up the header from COMMENT and HISTORY keywords that may break things
     header.remove('COMMENT', remove_all=True, ignore_missing=True)
     header.remove('HISTORY', remove_all=True, ignore_missing=True)
 
-    if image.type not in ['masterdark', 'masterflat']:
-        dark = None
+    mask = analysis_mask(image, data, header)
 
-        if image.type not in ['dark']:
-            cdark = find_calibration_image(image, 'masterdark')
-            if cdark is not None:
-                dark = fits.getdata(cdark.filename, -1)
-
-        if dark is not None:
-            data,header = calibrate.calibrate(data, header, dark=dark) # Subtract dark and linearize
-
-            if image.type not in ['flat', 'skyflat']:
-                cflat = find_calibration_image(image, 'masterflat')
-                if cflat is not None:
-                    flat = fits.getdata(cflat.filename, -1)
-                    idx = flat > 0.5
-                    data[idx] *= np.median(flat[idx])/flat[idx]
+    # A fixed aperture, in pixels, may be requested instead of the default one
+    aper = float(request.GET['aper']) if request.GET.get('aper') else None
 
     if mode == 'zero':
         fig = Figure(facecolor='white', dpi=72, figsize=(16,8), tight_layout=True)
@@ -545,134 +658,117 @@ def image_analysis(request, id=0, mode='fwhm'):
         utils.imshow(bg.back(), ax=ax, origin='lower')
         ax.set_title('%s - channel %s shutter %s %s %s - bg mean %.2f median %.2f rms %.2f' % (posixpath.split(filename)[-1], image.channel, image.shutter, image.filter, str(image.exposure), np.mean(bg.back()), np.median(bg.back()), np.std(bg.back())))
 
-    # elif mode == 'fwhm':
-    #     # Detect objects and plot their FWHM
-    #     obj = survey.get_objects_sep(data, use_fwhm=True)
-    #     idx = obj['flags'] == 0
+    elif mode == 'fwhm':
+        obj = analysis_objects(image, data, mask, aper=aper)
 
-    #     ax = fig.add_subplot(111)
-    #     utils.binned_map(obj['x'][idx], obj['y'][idx], obj['fwhm'][idx], bins=16, statistic='median', ax=ax)
-    #     ax.set_title('%s - %s %s %s %s - half flux diameter mean %.2f median %.2f pix' % (posixpath.split(filename)[-1], image.site, image.ccd, image.filter, str(image.exposure), np.mean(obj['fwhm']), np.median(obj['fwhm'])))
+        if obj is None or not len(obj):
+            analysis_message(fig, 'No objects detected on the frame')
+        else:
+            fwhm = analysis_fwhm(obj, data.shape)
 
-    # elif mode == 'wcs':
-    #     # Detect objects
-    #     obj = survey.get_objects_sep(data, use_fwhm=True, verbose=False)
-    #     wcs = WCS(header)
+            # The half-flux diameter is markedly more stable across the frame than
+            # the Gaussian-core FWHM of SEP, and is what the estimator above
+            # prefers as well; the plain FWHM is only a fallback
+            if 'flux_radius' in obj.colnames:
+                values = 2.0*np.asarray(obj['flux_radius'], dtype=float)
+                label = 'half-flux diameter'
+            else:
+                values = np.asarray(obj['fwhm'], dtype=float)
+                label = 'FWHM'
 
-    #     if wcs is not None:
-    #         obj['ra'],obj['dec'] = wcs.all_pix2world(obj['x'], obj['y'], 0)
+            # Unflagged, round-ish and well measured, mirroring the cuts the
+            # robust estimate is made with
+            good = np.asarray(obj['flags']) <= 0x01
+            a, b = np.asarray(obj['a'], dtype=float), np.asarray(obj['b'], dtype=float)
+            with np.errstate(invalid='ignore'):
+                good &= (a > 0) & (1.0 - b/a < 0.3)
+            magerr = np.asarray(obj['magerr'], dtype=float)
+            good &= np.isfinite(magerr) & (magerr > 0) & (magerr < 0.1)
+            good &= np.isfinite(values) & (values >= 1.0) & (values < 20.0)
 
-    #         pixscale = np.hypot(wcs.pixel_scale_matrix[0,0], wcs.pixel_scale_matrix[0,1])
+            ax = fig.add_subplot(111)
+            plots.binned_map(obj['x'][good], obj['y'][good], values[good],
+                             bins=16, statistic='median', ax=ax)
+            ax.set_title('%s - %s median %.2f mean %.2f robust %.2f pix (%d of %d objects)' % (
+                analysis_title(image, filename), label,
+                np.nanmedian(values[good]), np.nanmean(values[good]), fwhm,
+                int(np.sum(good)), len(obj),
+            ))
 
-    #         # Get stars from catalogue
-    #         fram = Fram()
-    #         ra0,dec0,sr0 = survey.get_frame_center(header=header)
-    #         if sr0 < 3.0:
-    #             cat = fram.get_stars(ra0, dec0, sr0, limit=100000, catalog='atlas', extra=['r > 8 and r < 15'])
-    #         else:
-    #             cat = fram.get_stars(ra0, dec0, sr0, limit=100000, extra=['vt > 5 and vt < 11'])
-    #         x,y = wcs.all_world2pix(cat['ra'], cat['dec'], 0)
+    elif mode in ['wcs', 'filters', 'zero']:
+        # All the three match the detections against the catalogue, so they need
+        # the frame to be solved and to have stars of a known position
+        wcs = WCS(header)
 
-    #         sr = 5.0*pixscale*np.median(obj['fwhm'])
+        if wcs is None or not wcs.is_celestial:
+            analysis_message(fig, 'The frame has no WCS solution')
+        else:
+            obj = analysis_objects(image, data, mask, wcs=wcs, aper=aper)
+            cat = analysis_catalog(wcs, data.shape) if obj is not None and len(obj) else None
 
-    #         # Match stars
-    #         h = htm.HTM(10)
-    #         m = h.match(obj['ra'],obj['dec'], cat['ra'],cat['dec'], sr, maxmatch=1)
-    #         oidx = m[0]
-    #         cidx = m[1]
-    #         dist = m[2]*3600
+            if obj is None or not len(obj):
+                analysis_message(fig, 'No objects detected on the frame')
+            elif cat is None or not len(cat):
+                analysis_message(fig, 'No catalogue stars for this position')
+            else:
+                pixscale = astrometry.get_pixscale(wcs=wcs)
+                fwhm = analysis_fwhm(obj, data.shape)
 
-    #         idx = obj['flags'][oidx] == 0
+                if mode == 'wcs':
+                    # Wide enough to see the very displacement the plot is about
+                    m = analysis_match(obj, cat, 2.0*pixscale*fwhm, analysis_filter(image))
 
-    #         ax = fig.add_subplot(111)
-    #         utils.binned_map(obj['x'][oidx][idx], obj['y'][oidx][idx], dist[idx], show_dots=True, bins=16, statistic='median', ax=ax)
+                    if not m:
+                        analysis_message(fig, 'Photometric match failed')
+                    else:
+                        ax = fig.add_subplot(111)
+                        plots.plot_photometric_match(m, ax=ax, mode='dist', show_masked=False)
+                        # The plot titles itself with the displacement it shows,
+                        # which is what the frame and the pixel scale are added to
+                        ax.set_title('%s - pixel %.1f arcsec\n%s' % (
+                            analysis_title(image, filename), 3600*pixscale, ax.get_title(),
+                        ))
 
-    #         ax.set_title('%s - %s %s %s - displacement mean %.1f median %.1f arcsec pixel %.1f arcsec' % (posixpath.split(filename)[-1], image.site, image.ccd, image.filter, np.mean(dist[idx]), np.median(dist[idx]), pixscale*3600))
+                elif mode == 'filters':
+                    # The same detections against every band in turn, to see which
+                    # one the frame actually follows. Every panel is titled with its
+                    # own color term, so the frame itself is named above them all
+                    fig.suptitle(analysis_title(image, filename))
 
-    # elif mode == 'filters':
-    #     mask = image > 30000
-    #     if cdark is not None:
-    #         mask |= dark > np.median(dark) + 3.0*np.std(dark)
+                    for i, fname in enumerate(['B', 'V', 'R', 'I']):
+                        ax = fig.add_subplot(2, 2, i + 1)
+                        m = analysis_match(obj, cat, 0.5*pixscale*fwhm, fname)
 
-    #     wcs = WCS(header)
+                        if not m:
+                            analysis_message(fig, '%s - no match' % fname, ax=ax)
+                        else:
+                            plots.plot_photometric_match(m, ax=ax, mode='color', show_masked=False)
+                            ax.set_title(('%s %s' % (fname, ax.get_title())).strip())
 
-    #     if wcs is not None:
-    #         pixscale = np.hypot(wcs.pixel_scale_matrix[0,0], wcs.pixel_scale_matrix[0,1])
+                else:
+                    fname = analysis_filter(image)
+                    m = analysis_match(obj, cat, 0.5*pixscale*fwhm, fname)
 
-    #         if request.GET.get('aper'):
-    #             obj = survey.get_objects_sep(data, wcs=wcs, aper=float(request.GET.get('aper')), use_fwhm=False, verbose=False)
-    #         else:
-    #             obj = survey.get_objects_sep(data, wcs=wcs, use_fwhm=True, verbose=False)
+                    if not m:
+                        analysis_message(fig, 'Photometric match failed')
+                    else:
+                        ax = fig.add_subplot(321)
+                        plots.plot_photometric_match(m, ax=ax, mode='mag', show_masked=False)
 
-    #         # Get stars from catalogue
-    #         fram = Fram()
-    #         ra0,dec0,sr0 = survey.get_frame_center(header=header)
-    #         if 'WF' not in header['CCD_NAME']:
-    #             cat = fram.get_stars(ra0, dec0, sr0, limit=100000, catalog='atlas', extra=['r < 17'])
-    #         else:
-    #             cat = fram.get_stars(ra0, dec0, sr0, limit=100000, extra=['vt > 5 and vt < 11'])
+                        ax = fig.add_subplot(323)
+                        plots.plot_photometric_match(m, ax=ax, mode='color', show_masked=False)
 
-    #         for i,fname in enumerate(['B', 'V', 'R', 'I']):
-    #             ax = fig.add_subplot(2, 2, i+1)
-    #             match = survey.match_objects(obj, cat, pixscale*np.median(obj['fwhm']), fname=fname)
-    #             ax.errorbar(match['cB']-match['cV'], match['Y']-match['YY'], match['tmagerr'], fmt='.', capsize=0, alpha=0.2, color='gray')
-    #             ax.plot((match['cB']-match['cV'])[match['idx']], (match['Y']-match['YY'])[match['idx']], '.', color='red', label=fname, alpha=1.0)
-    #             ax.legend()
-    #             ax.axhline(0, color='black', alpha=0.5)
-    #             ax.set_xlabel('B-V')
-    #             ax.set_ylabel('Instr - model')
-    #             ax.set_xlim(-0.0, 2.0)
-    #             ax.set_ylim(-1.5, 1.5)
+                        ax = fig.add_subplot(325)
+                        ax.hist(obj['mag'] + m['zero_fn'](obj['x'], obj['y'], obj['mag']), bins=20)
+                        ax.grid(alpha=0.2)
+                        ax.set_xlabel('Magnitude')
 
-    # elif mode == 'zero':
-    #     mask = image > 30000
-    #     if cdark is not None:
-    #         mask |= dark > np.median(dark) + 3.0*np.std(dark)
-
-    #     wcs = WCS(header)
-
-    #     if wcs is not None:
-    #         pixscale = np.hypot(wcs.pixel_scale_matrix[0,0], wcs.pixel_scale_matrix[0,1])
-
-    #         if request.GET.get('aper'):
-    #             obj = survey.get_objects_sep(data, wcs=wcs, aper=float(request.GET.get('aper')), use_fwhm=False, verbose=False)
-    #         else:
-    #             obj = survey.get_objects_sep(data, wcs=wcs, use_fwhm=True, verbose=False)
-
-    #         # Get stars from catalogue
-    #         fram = Fram()
-    #         ra0,dec0,sr0 = survey.get_frame_center(header=header)
-    #         if 'WF' not in header['CCD_NAME']:
-    #             cat = fram.get_stars(ra0, dec0, sr0, limit=100000, catalog='atlas', extra=['r < 17'])
-    #         else:
-    #             cat = fram.get_stars(ra0, dec0, sr0, limit=100000, extra=['vt > 5 and vt < 11'])
-
-    #         match = survey.match_objects(obj, cat, pixscale*np.median(obj['fwhm']), fname=header['FILTER'])
-
-    #         ax = fig.add_subplot(321)
-    #         ax.errorbar(match['cmag'], match['Y']-match['YY'], match['tmagerr'], fmt='.', capsize=0, color='blue', alpha=0.2)
-    #         ax.plot(match['cmag'][match['idx']], (match['Y']-match['YY'])[match['idx']], '.', color='red', alpha=0.5)
-    #         ax.axhline(0, ls=':', alpha=0.8, color='black')
-    #         ax.set_xlabel('Catalogue mag')
-    #         ax.set_ylabel('Instrumental - Model')
-    #         ax.set_ylim(-1.5,1.5)
-
-    #         ax = fig.add_subplot(323)
-    #         ax.errorbar(match['cB']-match['cV'], match['Y']-match['YY'], match['tmagerr'], fmt='.', capsize=0, alpha=0.3)
-    #         ax.plot((match['cB']-match['cV'])[match['idx']], (match['Y']-match['YY'])[match['idx']], '.', color='red', alpha=0.3)
-    #         ax.axhline(0, ls=':', alpha=0.8, color='black')
-    #         ax.set_xlabel('B-V')
-    #         ax.set_ylabel('Instrumental - Model')
-    #         ax.set_ylim(-1.5,1.5)
-    #         ax.set_xlim(-1.0,4)
-
-    #         ax = fig.add_subplot(325)
-    #         ax.hist(match['mag'], bins=100)
-    #         ax.set_xlabel('Catalogue mag')
-
-    #         ax = fig.add_subplot(122)
-    #         utils.binned_map(obj['x'][match['oidx']][match['idx']], obj['y'][match['oidx']][match['idx']], match['Y'][match['idx']], bins=8, aspect='equal', ax=ax)
-    #         ax.set_title('filter %s aper %.1f' % (header['FILTER'], obj['aper']))
+                        ax = fig.add_subplot(122)
+                        plots.plot_photometric_match(m, ax=ax, mode='zero', bins=8, aspect='equal')
+                        title = '%s - %s' % (ax.get_title(), analysis_title(image, filename))
+                        if obj.meta.get('aper'):
+                            title += ' - aper %.1f pix' % obj.meta['aper']
+                        ax.set_title(title)
 
     canvas = FigureCanvas(fig)
 
