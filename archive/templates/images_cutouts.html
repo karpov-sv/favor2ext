@@ -11,12 +11,12 @@
 
   {% if images %}
     <div class="alert alert-success" role="alert">
-      {{ images|qs_length}} image cutouts around {{ request.GET.ra|floatformat:3 }} {{request.GET.dec|floatformat:3 }}
-      with {{ request.GET.sr|floatformat:2 }}</b> deg radius
+      {{ images|qs_length}} image cutouts around {{ ra|floatformat:3 }} {{ dec|floatformat:3 }}
+      with {{ sr|floatformat:2 }}</b> deg radius
     </div>
   {% else %}
     <div class="alert alert-success" role="alert">
-      No images are found to cover position {{ request.GET.ra|floatformat:3 }} {{request.GET.dec|floatformat:3 }}
+      No images are found to cover position {{ ra|floatformat:3 }} {{ dec|floatformat:3 }}
     </div>
   {% endif %}
 
@@ -47,13 +47,13 @@
       <th>Exposure</th>
       <th>Channel</th>
       <th>Dist</th>
-      <th>Preview</th>
+      <th class="w-25">Preview</th>
       <th></th>
     </tr>
     {% for image in images %}
       <tr>
         {# The position is carried over so that the frame page may mark it too #}
-        <td><a href="{% url 'image_details' image.id %}?ra={{ request.GET.ra }}&dec={{ request.GET.dec }}" title="View image details"><i class="fa fa-file-image-o"></i> {{ image.id }}</a></td>
+        <td><a href="{% url 'image_details' image.id %}?ra={{ ra }}&dec={{ dec }}" title="View image details"><i class="fa fa-file-image-o"></i> {{ image.id }}</a></td>
         <td>{{ image.time|date:"Y-m-d H:i:s" }}</td>
 
         {% with text="night="|addstr:image.night %}
@@ -79,11 +79,11 @@
             radius is in the pixels of the original frame, and is fixed here as the
             search knows nothing of the seeing of the individual frames.
           {% endcomment %}
-          <img src="{% url 'image_cutout_preview' image.id %}?ra={{ request.GET.ra }}&dec={{ request.GET.dec }}&sr={{ request.GET.sr }}" class="img-thumbnail stdview-image"
-               data-stretch=1 data-mark-ra="{{ request.GET.ra }}" data-mark-dec="{{ request.GET.dec }}" data-mark-radius=6>
+          <img src="{% url 'image_cutout_preview' image.id %}?ra={{ ra }}&dec={{ dec }}&sr={{ sr }}" class="img-thumbnail stdview-image"
+               data-stretch=1 data-mark-ra="{{ ra }}" data-mark-dec="{{ dec }}" data-mark-radius=6>
         </td>
 
-        <td><a href="{% url 'image_cutout_download' image.id %}?ra={{ request.GET.ra }}&dec={{ request.GET.dec }}&sr={{ request.GET.sr }}" title="Download FITS"><i class="fa fa-download"></i> </a></td>
+        <td><a href="{% url 'image_cutout_download' image.id %}?ra={{ ra }}&dec={{ dec }}&sr={{ sr }}" title="Download FITS"><i class="fa fa-download"></i> </a></td>
 
       </tr>
     {% endfor %}

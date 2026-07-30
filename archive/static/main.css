@@ -16,6 +16,19 @@
     display: inline-block !important;
 }
 
+/* Editable filter values (see filter_edit.js) live inside the pagination pills.
+   Only the geometry is set here, the colors are left to the pagination itself,
+   so that the fields look like the values that are not editable */
+.pagination input.filter-input {
+    width: auto;
+    text-align: center;
+}
+
+.pagination input.filter-input:focus {
+    outline: none;
+    box-shadow: none;
+}
+
 .bootbox.modal {
   display: flex !important;
   /* justify-content: center !important; */
