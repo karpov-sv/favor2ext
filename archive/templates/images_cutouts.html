@@ -71,9 +71,16 @@
 
         <td title="Distance from frame center">{{ image.dist|floatformat:2 }}</td>
 
-        <td><a href="{% url 'image_cutout' image.id %}?ra={{ request.GET.ra }}&dec={{ request.GET.dec }}&sr={{ request.GET.sr }}" title="View image">
-          <img src="{% url 'image_cutout_preview' image.id %}?ra={{ request.GET.ra }}&dec={{ request.GET.dec }}&sr={{ request.GET.sr }}" class="img-thumbnail">
-        </a></td>
+        <td>
+          {% comment %}
+            'stdview-image' adds the stretch and scale controls the cutouts understand,
+            plus the checkbox marking the position the cutouts are centred on. The mark
+            radius is in the pixels of the original frame, and is fixed here as the
+            search knows nothing of the seeing of the individual frames.
+          {% endcomment %}
+          <img src="{% url 'image_cutout_preview' image.id %}?ra={{ request.GET.ra }}&dec={{ request.GET.dec }}&sr={{ request.GET.sr }}" class="img-thumbnail stdview-image"
+               data-stretch=1 data-mark-ra="{{ request.GET.ra }}" data-mark-dec="{{ request.GET.dec }}" data-mark-radius=6>
+        </td>
 
         <td><a href="{% url 'image_cutout_download' image.id %}?ra={{ request.GET.ra }}&dec={{ request.GET.dec }}&sr={{ request.GET.sr }}" title="Download FITS"><i class="fa fa-download"></i> </a></td>
 

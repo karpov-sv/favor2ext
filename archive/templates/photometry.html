@@ -300,12 +300,25 @@
 
          var holder = placeholder();
 
-         var caption = $('<div/>', {class: 'small text-muted mt-2'}).text(
-           'Image ' + image.id + ' - ' + image.night + ' - channel ' + image.channel
-           + ' - ' + image.filter + ' - ' + image.exposure + ' s'
-           + (lc.npoints && lc.npoints[i] > 1 ? ' - first of ' + lc.npoints[i] + ' averaged frames' : '')
-           + ' - point ' + (i + 1) + ' of ' + lc.times0.length
-         );
+         /* The night is a link to all the cutouts of this position from that
+            night alone, which is the usual next step after seeing one of them */
+         var nightUrl = '{% url 'images_cutouts' %}?' + new URLSearchParams({
+           ra: {{ ra }}, dec: {{ dec }}, sr: 0.167, night: image.night
+         }).toString();
+
+         var caption = $('<div/>', {class: 'small text-muted mt-2'})
+           .append(document.createTextNode('Image ' + image.id + ' - '))
+           .append($('<a/>', {
+             href: nightUrl,
+             target: '_blank',
+             title: 'All the cutouts of this position from this night'
+           }).text(image.night))
+           .append(document.createTextNode(
+             ' - channel ' + image.channel
+             + ' - ' + image.filter + ' - ' + image.exposure + ' s'
+             + (lc.npoints && lc.npoints[i] > 1 ? ' - first of ' + lc.npoints[i] + ' averaged frames' : '')
+             + ' - point ' + (i + 1) + ' of ' + lc.times0.length
+           ));
 
          /* 'stdview-image' hands the image over to the overlay adding the stretch
             and scale controls to it, which the cutouts understand as well */
