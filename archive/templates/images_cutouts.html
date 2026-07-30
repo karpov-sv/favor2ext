@@ -52,7 +52,8 @@
     </tr>
     {% for image in images %}
       <tr>
-        <td><a href="{% url 'image_details' image.id %}" title="View image details"><i class="fa fa-file-image-o"></i> {{ image.id }}</a></td>
+        {# The position is carried over so that the frame page may mark it too #}
+        <td><a href="{% url 'image_details' image.id %}?ra={{ request.GET.ra }}&dec={{ request.GET.dec }}" title="View image details"><i class="fa fa-file-image-o"></i> {{ image.id }}</a></td>
         <td>{{ image.time|date:"Y-m-d H:i:s" }}</td>
 
         {% with text="night="|addstr:image.night %}

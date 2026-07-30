@@ -10,6 +10,7 @@ import os, sys, posixpath, io
 from matplotlib.backends.backend_agg import FigureCanvasAgg as FigureCanvas
 from matplotlib.figure import Figure
 from matplotlib.axes import Axes
+from matplotlib.patches import Circle
 from matplotlib import colormaps
 import numpy as np
 import cv2
@@ -206,6 +207,12 @@ def image_details(request, id=0):
     image = Images.objects.get(id=id)
     context['image'] = image
 
+    # The position to mark on the frame, if the page was reached with one, e.g.
+    # from the list of cutouts. Without it the control is not offered at all.
+    if request.GET.get('ra') and request.GET.get('dec'):
+        context['ra'] = request.GET.get('ra')
+        context['dec'] = request.GET.get('dec')
+
     # Calibrations
     if image.type not in ['masterdark', 'masterflat', 'dark']:
         context['dark'] = find_calibration_image(image, 'masterdark')
@@ -293,6 +300,11 @@ def image_response(data, qq=[2.5, 99.75], stretch='linear', cmap='Blues_r', qual
     return HttpResponse(buf.tobytes(), content_type='image/jpeg')
 
 
+# Frame pixels the position mark shrinks to at the deepest zoom, where the
+# pixels of the frame are the ones of the screen - roughly a stellar profile
+MARK_RADIUS_ZOOMED = 6
+
+
 @permission_required('auth.can_view_images', raise_exception=True)
 @cache_page(3600)
 def image_preview(request, id=0, size=0):
@@ -319,6 +331,25 @@ def image_preview(request, id=0, size=0):
     qq = [float(request.GET.get('qmin', 2.5)), float(request.GET.get('qmax', 99.75))]
     cmap = request.GET.get('cmap', 'Blues_r')
     quality = int(request.GET.get('quality', 75))
+
+    # Optional circle marking a sky position, e.g. the one the frame was looked
+    # up for. As with the cutouts, the radius is in the pixels of the frame, and
+    # the position is followed through the zooming and the scaling below.
+    mark = None
+    try:
+        mark_x, mark_y = WCS(header).all_world2pix(
+            float(request.GET['mark_ra']), float(request.GET['mark_dec']), 0
+        )
+        mark = [float(mark_x), float(mark_y), float(request.GET.get('mark_radius', 0))]
+    except (KeyError, TypeError, ValueError):
+        pass
+
+    # The radius is the one for the unzoomed view, where the whole frame is
+    # squeezed into the width of the page and a star is barely a pixel across.
+    # Zooming in, the circle shrinks towards the size of a star itself, so that
+    # it keeps pointing at the object instead of swallowing it.
+    if mark is not None and zoom > 1:
+        mark[2] = max(MARK_RADIUS_ZOOMED, mark[2]/np.sqrt(zoom))
 
     # Zoom / pan window centred on the (dx, dy) offset
     height, width = data.shape
@@ -353,10 +384,20 @@ def image_preview(request, id=0, size=0):
 
             data = padded
 
+            if mark is not None:
+                mark = [mark[0] - xlim[0], mark[1] - ylim[0], mark[2]]
+
         if size:
+            scale = size/data.shape[1]
+
             data = cv2.resize(data, [int(size), int(size * data.shape[0]/data.shape[1])], interpolation=cv2.INTER_AREA)
 
-        return image_response(data, stretch=stretch, qq=qq, cmap=cmap, quality=quality)
+            # Resizing maps the centre of an input pixel to (x + 0.5)*scale - 0.5,
+            # so leaving the half pixel out would shift the circle off its star
+            if mark is not None:
+                mark = [(mark[0] + 0.5)*scale - 0.5, (mark[1] + 0.5)*scale - 0.5, mark[2]*scale]
+
+        return image_response(data, stretch=stretch, qq=qq, cmap=cmap, quality=quality, mark=mark)
 
     # Grid / axes rendering via stdpipe
     from stdpipe import plots
@@ -384,6 +425,10 @@ def image_preview(request, id=0, size=0):
 
     ax.set_xlim(*xlim)
     ax.set_ylim(*ylim)
+
+    # Here the axes are in the pixels of the frame, so the mark needs no adjusting
+    if mark is not None and mark[2] > 0:
+        ax.add_patch(Circle(mark[:2], mark[2], edgecolor='red', facecolor='none'))
 
     buf = io.BytesIO()
     fig.savefig(buf, format='jpeg', pil_kwargs={'quality': quality})
