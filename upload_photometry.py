@@ -9,6 +9,8 @@ import pyarrow.csv as pacsv
 from astropy.table import Table
 from io import BytesIO
 
+import traceback
+
 from favor2 import Favor2
 
 
@@ -56,7 +58,16 @@ def load_objects(filename):
         # Empty file is a placeholder for an unsuccessfully processed frame
         return None
 
-    return Table.read(filename, format='parquet')
+    try:
+        obj = Table.read(filename, format='parquet')
+    except KeyboardInterrupt:
+        raise
+    except:
+        print('Exception while reading', filename)
+        traceback.print_exc()
+        return None
+
+    return obj
 
 
 def get_meta(obj, name, default=None):
