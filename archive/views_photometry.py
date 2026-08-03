@@ -733,6 +733,21 @@ def period(request):
     return JsonResponse(result)
 
 
+def json_finite(value):
+    """Float, or list of floats, safe to serialize, with the non-finite ones nulled.
+
+    `json.dumps` writes NaNs and infinities as bare `NaN` and `Infinity`, which
+    no strict JSON parser - the browser's included - will read back. Missing
+    diagnostics reach here as NaNs whenever the quality cuts are disabled, as
+    then nothing rejects them on the way."""
+    if np.ndim(value):
+        return [json_finite(_) for _ in value]
+
+    value = float(value)
+
+    return value if np.isfinite(value) else None
+
+
 def lc(request, mode="jpg", size=800):
     if mode == 'text':
         # Raw dump, bypassing the color term correction and the cuts below
@@ -819,12 +834,12 @@ def lc(request, mode="jpg", size=800):
 
             times_idx = [_.isoformat() for _ in times[idx]]
 
-            lcs.append({'filter': fn, 'color': cols[idx][0], 'bv': bv,
-                        'times': times_idx, 'mjds': list(mjds[idx]), 'xi': list(xi[idx]), 'eta': list(eta[idx]),
-                        'mags': list(mags[idx]), 'magerrs': list(magerrs[idx]), 'flags': list(flags[idx]),
-                        'fwhms': list(fwhms[idx]), 'channels': list(channels[idx]), 'color_terms': list(color_terms[idx]),
-                        'stds': list(stds[idx]), 'nstars': list(nstars[idx]),
-                        'zp_stds': list(zp_stds[idx]), 'concentrations': list(concentrations[idx]),
+            lcs.append({'filter': fn, 'color': cols[idx][0], 'bv': json_finite(bv),
+                        'times': times_idx, 'mjds': json_finite(mjds[idx]), 'xi': json_finite(xi[idx]), 'eta': json_finite(eta[idx]),
+                        'mags': json_finite(mags[idx]), 'magerrs': json_finite(magerrs[idx]), 'flags': list(flags[idx]),
+                        'fwhms': json_finite(fwhms[idx]), 'channels': list(channels[idx]), 'color_terms': json_finite(color_terms[idx]),
+                        'stds': json_finite(stds[idx]), 'nstars': list(nstars[idx]),
+                        'zp_stds': json_finite(zp_stds[idx]), 'concentrations': json_finite(concentrations[idx]),
                         'times0': [_.isoformat() for _ in times0[idx]],
                         'npoints': [int(_) for _ in npoints[idx]] if npoints is not None else None})
 
