@@ -191,6 +191,15 @@ if __name__ == '__main__':
     print('Uploading to table', table)
 
     favor2 = Favor2(dbname=args.db, dbhost=args.dbhost)
+
+    # The upload commits once per chunk, and every such commit otherwise waits for
+    # the WAL to reach the disk. Committing asynchronously removes that wait; the
+    # database stays consistent either way, a server crash may only lose the
+    # transactions of the last fraction of a second. The run ends with one
+    # synchronous commit (see below), which flushes everything before it, so a run
+    # that finishes is fully durable.
+    favor2.conn.cursor().execute('SET synchronous_commit = off')
+
     favor2.conn.autocommit = False
     cur = favor2.conn.cursor()
 
@@ -242,5 +251,11 @@ if __name__ == '__main__':
 
     if filenames:
         flush(cur, favor2.conn, s, table, filenames)
+
+    # A synchronous commit flushes the WAL up to its own position, so this single
+    # one at the end makes every asynchronous commit of the run durable too - the
+    # `.upload` markers left behind can then be trusted
+    cur.execute('SET synchronous_commit = on')
+    favor2.conn.commit()
 
     print(N, '/', len(args.files), 'files uploaded')
