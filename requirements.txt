@@ -12,7 +12,7 @@ stdpipe
 pyarrow              # Parquet I/O for the photometry_forced tables
 reproject            # coadd / tesselation utilities
 psycopg2-binary      # PostgreSQL driver (used via stdpipe.db)
-python-decouple      # configuration via decouple.config (favor2.py)
+python-decouple      # configuration from .env (favor2.py, archive/settings.py)
 
 # Web archive (Django app in archive/)
 django

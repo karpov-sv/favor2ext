@@ -12,6 +12,8 @@ https://docs.djangoproject.com/en/1.11/ref/settings/
 
 import os
 
+from decouple import config, Csv  # Getting environment from .env
+
 # Build paths inside the project like this: os.path.join(BASE_DIR, ...)
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -19,15 +21,15 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # See https://docs.djangoproject.com/en/1.11/howto/deployment/checklist/
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = '(#((9dc(bdy@ibrb5t7ud=0zm45bjm%52n1eyr6)7%#u$@5!44'
+SECRET_KEY = config('SECRET_KEY', default='some-secret-key', cast=str)
 
 # SECURITY WARNING: don't run with debug turned on in production!
-#DEBUG = False
-DEBUG = True
+DEBUG = config('DEBUG', default=False, cast=bool)
 
-ALLOWED_HOSTS = ['*']
+ALLOWED_HOSTS = config('ALLOWED_HOSTS', default='*', cast=Csv())
+CSRF_TRUSTED_ORIGINS = config('CSRF_TRUSTED_ORIGINS', default='', cast=Csv())
 
-INTERNAL_IPS = ['127.0.0.1']
+INTERNAL_IPS = config('INTERNAL_IPS', default='127.0.0.1', cast=Csv())
 
 # Application definition
 
@@ -100,21 +102,20 @@ WSGI_APPLICATION = 'archive.wsgi.application'
 # https://docs.djangoproject.com/en/1.11/ref/settings/#databases
 
 DATABASES = {
+    # Django objects (auth, sessions) live here
     'default': {
         'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': os.path.join(BASE_DIR, 'db.sqlite3'),
+        'NAME': config('SQLITE_PATH', default=os.path.join(BASE_DIR, 'db.sqlite3'), cast=str),
     },
-    # Observational data db, should not be used for Django objects
+    # Observational data db, should not be used for Django objects.
+    # Same variables the pipeline scripts use through favor2.Favor2
     'favor2': {
-        'ENGINE': 'django.db.backends.postgresql_psycopg2', # Add 'postgresql_psycopg2', 'mysql', 'sqlite3' or 'oracle'.
-        'NAME': 'favor2',                      # Or path to database file if using sqlite3.
-        # 'USER': 'karpov',                      # Not used with sqlite3.
-        'PASSWORD': '',                  # Not used with sqlite3.
-        # 'HOST': '',                      # Set to empty string for localhost. Not used with sqlite3.
-#        'HOST': '147.231.11.240',                      # Set to empty string for localhost. Not used with sqlite3.
-#        'HOST': '147.231.11.243',                      # Set to empty string for localhost. Not used with sqlite3.
-        'HOST': '147.231.11.123',                      # Set to empty string for localhost. Not used with sqlite3.
-        'PORT': '',                      # Set to empty string for default. Not used with sqlite3.
+        'ENGINE': 'django.db.backends.postgresql_psycopg2',
+        'NAME': config('FAVOR2_DBNAME', default='favor2', cast=str),
+        'USER': config('FAVOR2_DBUSER', default='', cast=str),  # Empty for the current system user
+        'PASSWORD': config('FAVOR2_DBPASSWORD', default='', cast=str),
+        'HOST': config('FAVOR2_DBHOST', default='', cast=str),  # Empty for localhost
+        'PORT': config('FAVOR2_DBPORT', default='', cast=str),  # Empty for the default port
     }
 }
 
@@ -122,8 +123,8 @@ DATABASE_ROUTERS = ['archive.routers.ArchiveRouter']
 
 CACHES = {
     'default': {
-        'BACKEND': 'django.core.cache.backends.filebased.FileBasedCache',
-        'LOCATION': '/tmp/django_cache_favor2',
+        'BACKEND': config('CACHE_BACKEND', default='django.core.cache.backends.filebased.FileBasedCache', cast=str),
+        'LOCATION': config('CACHE_LOCATION', default='/tmp/django_cache_favor2', cast=str),
     }
 }
 
@@ -151,7 +152,7 @@ AUTH_PASSWORD_VALIDATORS = [
 
 LANGUAGE_CODE = 'en-us'
 
-TIME_ZONE = 'UTC'
+TIME_ZONE = config('TIME_ZONE', default='UTC', cast=str)
 
 USE_I18N = False
 
@@ -163,7 +164,7 @@ USE_TZ = False
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/1.11/howto/static-files/
 
-STATIC_URL = '/static/'
+STATIC_URL = config('STATIC_URL', default='/static/', cast=str)
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
@@ -206,11 +207,14 @@ LOGGING = {
     },
 }
 
-# Add all local variables to template context
+# Add all local variables to template context, except the secrets coming from .env
+_secrets = ['SECRET_KEY', 'DATABASES']
+
 _context = {}
 local_context = locals()
 for (k,v) in list(local_context.items()):
-    _context[k] = str(v)
+    if k not in _secrets:
+        _context[k] = str(v)
 
 def settings_context(context):
     return _context
