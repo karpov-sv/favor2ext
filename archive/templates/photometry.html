@@ -557,6 +557,7 @@
          layout.xaxis = {title: {text: 'Phase of the ' + period + ' d period'}, automargin: true, showline: true, zeroline: false};
 
        Plotly.react('lcDiv', traces, layout);
+       updatePeriodogramMarks();
      }
 
      /* Ask the server for a Lomb-Scargle periodogram of the very points that are
@@ -594,7 +595,115 @@
          });
      }
 
+     /* Frequency the daily aliases are spaced by, in cycles per day. The
+        observations are scheduled by the night rather than by the stars, so it is
+        the solar day that dominates the sampling, and measurably so: the aliases
+        of a real period land on it to six decimals, while the sidereal day sits
+        0.0027 c/d away from them. */
+     var ALIAS_FREQUENCY = 1.0;
+
+     /* How many daily aliases either side of a period to mark */
+     var ALIAS_ORDERS = 2;
+
+     /* The periods one and the same signal also shows up at, through the daily
+        sampling: 1/(1/P +- n) for the first few n. An eclipsing binary at 0.8724 d
+        thus appears at 0.4659 and at 6.8393 as well. */
+     function periodAliases(p) {
+       var f0 = 1/p, out = [];
+
+       for (var n = 1; n <= ALIAS_ORDERS; n++) {
+         [1, -1].forEach(function(s) {
+           var f = f0 + s*n*ALIAS_FREQUENCY;
+           if (f > 0)
+             out.push(1/f);
+         });
+       }
+
+       return out;
+     }
+
+     /* The marks are traces rather than layout shapes, which is what lets the
+        legend both name them and switch them off. Every line is a segment of its
+        own, separated from the next by the null that breaks the path. */
+     function markLine(periods, top) {
+       var x = [], y = [];
+
+       for (var i = 0; i < periods.length; i++) {
+         x.push(periods[i], periods[i], null);
+         y.push(0, top, null);
+       }
+
+       return {x: x, y: y};
+     }
+
+     function markTrace(name, color, dash, periods, top) {
+       var line = markLine(periods, top);
+
+       return {
+         x: line.x, y: line.y,
+         mode: 'lines', type: 'scatter', name: name,
+         line: {width: 1, color: color, dash: dash},
+         /* Never steal the hover, nor the click that folds the curve, from the
+            periodogram itself */
+         hoverinfo: 'skip',
+       };
+     }
+
+     /* As high as the periodogram itself reaches, so that the marks span the plot
+        without widening its vertical range */
+     function markTop(data) {
+       return (data.power && data.power.length) ? Math.max.apply(null, data.power) : 1;
+     }
+
+     /* The period the light curve is folded with, and the ones it would
+        masquerade as, both clipped to the range that was actually searched */
+     function foldedMarks(data) {
+       var p = parseFloat($('#periodInput').val());
+       var marks = {period: [], aliases: []};
+
+       if (isFinite(p) && p > 0 && data.periods && data.periods.length) {
+         var lo = Math.min.apply(null, data.periods);
+         var hi = Math.max.apply(null, data.periods);
+
+         periodAliases(p).forEach(function(a) {
+           if (a >= lo && a <= hi)
+             marks.aliases.push(a);
+         });
+
+         if (p >= lo && p <= hi)
+           marks.period.push(p);
+       }
+
+       return marks;
+     }
+
+     /* Where the two of them sit among the traces of plotPeriodogram() */
+     var MARK_PERIOD_TRACE = 1;
+     var MARK_ALIASES_TRACE = 2;
+
+     /* The marks follow the folding period, which the user may edit at any time.
+        Restyled rather than replotted, so that a mark switched off through the
+        legend stays off. */
+     function updatePeriodogramMarks() {
+       if (!window.periodogram)
+         return;
+
+       var top = markTop(window.periodogram);
+       var marks = foldedMarks(window.periodogram);
+       var period = markLine(marks.period, top);
+       var aliases = markLine(marks.aliases, top);
+
+       Plotly.restyle('periodogramDiv',
+                      {x: [period.x, aliases.x], y: [period.y, aliases.y]},
+                      [MARK_PERIOD_TRACE, MARK_ALIASES_TRACE]);
+     }
+
      function plotPeriodogram(data) {
+       window.periodogram = data;
+
+       var top = markTop(data);
+       var marks = foldedMarks(data);
+
        var traces = [{
          x: data.periods, y: data.power,
          mode: 'lines', type: 'scatter', name: 'Power',
@@ -602,12 +711,11 @@
          hovertemplate: 'P = %{x} d<br>power = %{y:.3f}<extra></extra>'
        }];
 
+       traces.push(markTrace('Folded period', '#2ca02c', 'solid', marks.period, top));
+       traces.push(markTrace('Its daily aliases', '#2ca02c', 'dash', marks.aliases, top));
        /* The sampling of the survey imprints these on every periodogram, and a
           peak sitting on one of them is most likely not a real period */
-       var shapes = (data.aliases || []).map(function(a) {
-         return {type: 'line', x0: a, x1: a, yref: 'paper', y0: 0, y1: 1,
-                 line: {color: 'red', width: 1, dash: 'dot'}};
-       });
+       traces.push(markTrace('Sampling', 'red', 'dot', data.aliases || [], top));
 
        var best = data.peaks && data.peaks.length ? data.peaks[0] : null;
        var title = 'Lomb-Scargle periodogram of ' + data.npoints + ' points';
@@ -621,8 +729,7 @@
          title: {text: title},
          xaxis: {title: {text: 'Period, days'}, type: 'log', automargin: true, showline: true, zeroline: false},
          yaxis: {title: {text: 'Power'}, automargin: true, showline: true, zeroline: false, rangemode: 'tozero'},
-         shapes: shapes,
-         showlegend: false,
+         showlegend: true,
        }), config);
 
        /* Clicking a peak folds the light curve at that period */
@@ -815,7 +922,7 @@
         {% for preview in previews %}
           <figure class="figure mb-0 text-center">
             <a href="{% url 'sky_view' %}?ra={{ ra }}&dec={{ dec }}&fov=0.25"
-               title="Open this position in the sky view">
+               title="Open this position in the sky view" target="_blank">
               <img src="{{ preview.url }}" class="figure-img img-fluid rounded mb-1"
                    style="width: 170px; height: 170px; background: #000;"
                    alt="{{ preview.name }} image of the queried position"
@@ -1071,6 +1178,15 @@
     likely to come from the sampling than from the star. The reported false alarm probability assumes
     pure noise and nothing else, so it is optimistic for a handful of points, where a high peak may
     always be found; the number of points behind it is given in the title.
+  </p>
+  <p>
+    The solid green line is the period the curve is currently folded with, and the dashed green ones
+    are the periods that same signal would also appear at through the nightly sampling, at
+    <code>1/(1/P &plusmn; n)</code> per day: a real 0.8724 d period necessarily produces peaks at
+    0.4659 and 6.8393 d as well, so a peak falling on a dashed line is that same period over again
+    rather than a second one. The marks follow the <b>Period</b> field, so they move as soon as it is
+    edited, and they are drawn whether or not the curve is actually folded. Each set of lines is named
+    in the legend, and clicking its entry there hides it.
   </p>
   <ul>
     <li><b>Period</b> and <b>Epoch</b> &mdash; the period the curve is folded with and the moment
