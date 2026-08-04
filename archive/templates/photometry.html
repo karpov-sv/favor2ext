@@ -7,7 +7,7 @@
     {% if perms.auth.can_view_images %}
       {% include "popup_image.html" %}
     {% endif %}
-    <script src="https://cdn.plot.ly/plotly-latest.min.js"></script>
+    <script src="https://cdn.plot.ly/plotly-3.3.0.min.js"></script>
     <script language="javascript">
      hide = function(obj){
        if(obj.is(":visible"))
@@ -41,30 +41,30 @@
      };
 
      var layout_lc = Object.assign({}, layout_global, {
-       xaxis: {title: 'Time, UT', automargin: true, showline: true, zeroline: false},
-       yaxis: {title: 'Magnitude', autorange: 'reversed', automargin: true, showline: true, zeroline: false},
+       xaxis: {title: {text: 'Time, UT'}, automargin: true, showline: true, zeroline: false},
+       yaxis: {title: {text: 'Magnitude'}, autorange: 'reversed', automargin: true, showline: true, zeroline: false},
        /* Initial state of the frame popup button, see frameButton below */
        meta: {frameclick: 'off'},
      });
 
      var layout_fwhm = Object.assign({}, layout_global, {
-       xaxis: {title: 'FWHM, pixels', automargin: true, showline: true, zeroline: false},
-       yaxis: {title: 'Magnitude', autorange: 'reversed', automargin: true, showline: true, zeroline: false},
+       xaxis: {title: {text: 'FWHM, pixels'}, automargin: true, showline: true, zeroline: false},
+       yaxis: {title: {text: 'Magnitude'}, autorange: 'reversed', automargin: true, showline: true, zeroline: false},
      });
 
      var layout_std = Object.assign({}, layout_global, {
-       xaxis: {title: 'Color Term', automargin: true, showline: true, zeroline: false},
-       yaxis: {title: 'Magnitude', autorange: 'reversed', automargin: true, showline: true, zeroline: false},
+       xaxis: {title: {text: 'Color Term'}, automargin: true, showline: true, zeroline: false},
+       yaxis: {title: {text: 'Magnitude'}, autorange: 'reversed', automargin: true, showline: true, zeroline: false},
      });
 
      var layout_zp_std = Object.assign({}, layout_global, {
-       xaxis: {title: 'Zero point std', automargin: true, showline: true, zeroline: false},
-       yaxis: {title: 'Magnitude', autorange: 'reversed', automargin: true, showline: true, zeroline: false},
+       xaxis: {title: {text: 'Zero point std'}, automargin: true, showline: true, zeroline: false},
+       yaxis: {title: {text: 'Magnitude'}, autorange: 'reversed', automargin: true, showline: true, zeroline: false},
      });
 
      var layout_conc = Object.assign({}, layout_global, {
-       xaxis: {title: 'Concentration', automargin: true, showline: true, zeroline: false},
-       yaxis: {title: 'Magnitude', autorange: 'reversed', automargin: true, showline: true, zeroline: false},
+       xaxis: {title: {text: 'Concentration'}, automargin: true, showline: true, zeroline: false},
+       yaxis: {title: {text: 'Magnitude'}, autorange: 'reversed', automargin: true, showline: true, zeroline: false},
      });
 
      /* Whether clicking a light curve point opens the frame it was measured on.
@@ -437,22 +437,26 @@
        $('#periodHalf').on('click', function() { scalePeriod(0.5); });
        $('#periodDouble').on('click', function() { scalePeriod(2); });
 
-       Plotly.d3.json('{{ lc_json|safe }}', function(error, data){
-         if (error) {
+       fetch('{{ lc_json|safe }}')
+         .then(function(response) {
+           if (!response.ok)
+             throw new Error('HTTP ' + response.status);
+           return response.json();
+         })
+         .then(function(data) {
+           $('#dataDiv').show();
+           $('#messageDiv').hide();
+
+           /* $('#lcDiv').text(""); */
+
+           window.lcs = data['lcs']; /* DEBUG */
+
+           plot_lcs(data['title'], data['lcs']);
+         })
+         .catch(function(error) {
            failPlaceholder(lcPlaceholder, 'Could not load the light curve data.');
-
-           return console.warn(error);
-         }
-
-         $('#dataDiv').show();
-         $('#messageDiv').hide();
-
-         /* $('#lcDiv').text(""); */
-
-         window.lcs = data['lcs']; /* DEBUG */
-
-         plot_lcs(data['title'], data['lcs']);
-       });
+           console.warn(error);
+         });
      });
 
      /* Hover text of a single measurement */
@@ -550,7 +554,7 @@
 
        var layout = Object.assign({}, layout_lc);
        if (period !== null)
-         layout.xaxis = {title: 'Phase of the ' + period + ' d period', automargin: true, showline: true, zeroline: false};
+         layout.xaxis = {title: {text: 'Phase of the ' + period + ' d period'}, automargin: true, showline: true, zeroline: false};
 
        Plotly.react('lcDiv', traces, layout);
      }
@@ -615,8 +619,8 @@
 
        Plotly.newPlot('periodogramDiv', traces, Object.assign({}, layout_global, {
          title: {text: title},
-         xaxis: {title: 'Period, days', type: 'log', automargin: true, showline: true, zeroline: false},
-         yaxis: {title: 'Power', automargin: true, showline: true, zeroline: false, rangemode: 'tozero'},
+         xaxis: {title: {text: 'Period, days'}, type: 'log', automargin: true, showline: true, zeroline: false},
+         yaxis: {title: {text: 'Power'}, automargin: true, showline: true, zeroline: false, rangemode: 'tozero'},
          shapes: shapes,
          showlegend: false,
        }), config);
@@ -686,7 +690,7 @@
 
        /* Plotly.newPlot('lcDiv', data, layout, config); */
        Plotly.react('lcDiv', data_lc, layout_lc);
-       Plotly.relayout('lcDiv', {title: title});
+       Plotly.relayout('lcDiv', {'title.text': title});
 
        if(detailed) {
          Plotly.react('fwhmDiv', data_fwhm, layout_fwhm);
