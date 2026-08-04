@@ -415,19 +415,10 @@
        $('#messageDiv').empty().append(lcPlaceholder).show();
        $('#dataDiv').hide();
 
-       Plotly.newPlot('lcDiv', [], layout_lc, config_lc);
-       {% if perms.auth.can_view_images %}
-       document.getElementById('lcDiv').on('plotly_click', function(data) {
-         if (frameOnClick && data.points && data.points.length)
-           showFrame(data.points[0].curveNumber, data.points[0].pointIndex);
-       });
-       {% endif %}
-       if(detailed) {
-         Plotly.newPlot('fwhmDiv', [], layout_fwhm, config);
-         Plotly.newPlot('stdDiv', [], layout_std, config);
-         Plotly.newPlot('zpStdDiv', [], layout_zp_std, config);
-         Plotly.newPlot('concDiv', [], layout_conc, config);
-       }
+       /* The panels are created by plot_lcs() once the data are here, and not
+          before. Plotting them empty first would leave a double click resetting
+          them to the view of an empty plot - and to its axis directions, which
+          for an empty plot are not the reversed ones the magnitudes need. */
 
        /* Period search and folding controls */
        $('#searchPeriod').on('click', searchPeriod);
@@ -795,15 +786,21 @@
                          hovertemplate: '%{x}:<br>%{data.name} mag = %{y:.2f} &plusmn; %{error_y.array:.3f}<br>%{customdata}<extra></extra>'});
        }
 
-       /* Plotly.newPlot('lcDiv', data, layout, config); */
-       Plotly.react('lcDiv', data_lc, layout_lc);
+       Plotly.newPlot('lcDiv', data_lc, layout_lc, config_lc);
        Plotly.relayout('lcDiv', {'title.text': title});
 
+       {% if perms.auth.can_view_images %}
+       document.getElementById('lcDiv').on('plotly_click', function(data) {
+         if (frameOnClick && data.points && data.points.length)
+           showFrame(data.points[0].curveNumber, data.points[0].pointIndex);
+       });
+       {% endif %}
+
        if(detailed) {
-         Plotly.react('fwhmDiv', data_fwhm, layout_fwhm);
-         Plotly.react('stdDiv', data_std, layout_std);
-         Plotly.react('zpStdDiv', data_zp_std, layout_zp_std);
-         Plotly.react('concDiv', data_conc, layout_conc);
+         Plotly.newPlot('fwhmDiv', data_fwhm, layout_fwhm, config);
+         Plotly.newPlot('stdDiv', data_std, layout_std, config);
+         Plotly.newPlot('zpStdDiv', data_zp_std, layout_zp_std, config);
+         Plotly.newPlot('concDiv', data_conc, layout_conc, config);
        }
      }
     </script>
