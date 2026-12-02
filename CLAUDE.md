@@ -30,6 +30,9 @@ pip install -r requirements.txt
 # Create master superflats for a night range
 ./make_superflats.py --night1 20200101 --night2 20200131
 
+# Sky coverage maps (HEALPix, PNG + FITS into sky_coverage/); --web also refreshes the front-page picture
+./sky_coverage.py -H 147.231.11.123 --per-filter --web archive/static/survey_coverage.jpg
+
 # Run the Django web server (development); manage.py lives at the repo root
 python manage.py runserver
 
